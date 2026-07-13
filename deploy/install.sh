@@ -52,9 +52,9 @@ ALPR(detector_model="yolo-v9-t-384-license-plate-end2end",
 print("ALPR models cached")
 EOF
 
-cp deploy/pocketbase.service deploy/plate_reader2.service /etc/systemd/system/
+cp deploy/pocketbase2.service deploy/plate_reader2.service /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now pocketbase.service
+systemctl enable --now pocketbase2.service
 
 cat <<'MSG'
 

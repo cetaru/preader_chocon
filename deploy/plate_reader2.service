@@ -1,6 +1,6 @@
 [Unit]
 Description=License plate reader (Hikvision -> ALPR -> PocketBase)
-After=network-online.target pocketbase.service
+After=network-online.target pocketbase2.service
 Wants=network-online.target
 
 [Service]
