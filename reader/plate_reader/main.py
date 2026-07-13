@@ -1,0 +1,208 @@
+"""Service entrypoint: one listener thread per camera, one ALPR worker, queue retry.
+
+Usage:
+    python -m plate_reader                    # normal service
+    python -m plate_reader --log-events       # log raw camera events (discovery)
+    python -m plate_reader --image photo.jpg  # one-shot ALPR on a local image
+    python -m plate_reader --image photo.jpg --save   # ...and store it in PocketBase
+"""
+
+import argparse
+import logging
+import queue
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+
+from .alpr import PlateRecognizer
+from .config import load_config
+from .hikvision import HikvisionCamera
+from .store import PocketBaseStore
+
+log = logging.getLogger("plate_reader")
+
+QUEUE_RETRY_INTERVAL = 30
+
+
+class Service:
+    def __init__(self, config):
+        self.config = config
+        self.stop_event = threading.Event()
+        self.jobs = queue.Queue(maxsize=8)  # (camera_config, jpeg_bytes, event_type)
+        self.store = PocketBaseStore(config.pocketbase, config.queue_dir)
+        self.recognizer = None  # loaded in the worker thread
+        self._last_trigger = {}  # camera name -> monotonic time (cooldown)
+        self._last_saved = {}  # (camera, plate) -> monotonic time (dedup)
+
+    # -- camera listeners -------------------------------------------------
+
+    def camera_listener(self, cam_config, log_only: bool = False):
+        camera = HikvisionCamera(cam_config)
+        for event in camera.event_stream(self.stop_event):
+            if log_only:
+                log.info(
+                    "[%s] EVENT type=%r target=%r desc=%r\n%s",
+                    cam_config.name, event.event_type, event.detection_target,
+                    event.description, event.raw_xml,
+                )
+                continue
+            if not camera.event_matches(event):
+                log.debug(
+                    "[%s] Ignoring event type=%r target=%r",
+                    cam_config.name, event.event_type, event.detection_target,
+                )
+                continue
+            now = time.monotonic()
+            last = self._last_trigger.get(cam_config.name, 0.0)
+            if now - last < cam_config.cooldown_seconds:
+                continue
+            self._last_trigger[cam_config.name] = now
+            log.info(
+                "[%s] Vehicle event (type=%s), taking snapshot",
+                cam_config.name, event.event_type,
+            )
+            try:
+                jpeg = camera.snapshot()
+            except Exception as exc:
+                log.error("[%s] Snapshot failed: %s", cam_config.name, exc)
+                continue
+            try:
+                self.jobs.put_nowait((cam_config, jpeg, event.event_type))
+            except queue.Full:
+                log.warning("[%s] ALPR queue full, dropping event", cam_config.name)
+
+    # -- ALPR worker -------------------------------------------------------
+
+    def alpr_worker(self):
+        self.recognizer = PlateRecognizer(self.config.alpr)
+        while not self.stop_event.is_set():
+            try:
+                cam_config, jpeg, event_type = self.jobs.get(timeout=1)
+            except queue.Empty:
+                continue
+            try:
+                self.process_snapshot(cam_config.name, jpeg, event_type)
+            except Exception:
+                log.exception("[%s] Error processing snapshot", cam_config.name)
+
+    def process_snapshot(self, camera_name: str, jpeg: bytes, event_type: str):
+        reads = self.recognizer.read_plates(jpeg)
+        if not reads:
+            log.info("[%s] No plate found in snapshot", camera_name)
+            return
+        for read in reads:
+            key = (camera_name, read.plate)
+            now = time.monotonic()
+            if now - self._last_saved.get(key, -1e9) < self.config.dedup_seconds:
+                log.info("[%s] Duplicate plate %s within dedup window, skipping",
+                         camera_name, read.plate)
+                continue
+            self._last_saved[key] = now
+            log.info("[%s] Plate %s (conf=%.2f, valid=%s)",
+                     camera_name, read.plate, read.confidence, read.valid)
+            self.store.save(
+                {
+                    "plate": read.plate,
+                    "confidence": round(read.confidence, 4),
+                    "valid": read.valid,
+                    "camera": camera_name,
+                    "event_type": event_type,
+                },
+                jpeg,
+            )
+
+    # -- queue retry -------------------------------------------------------
+
+    def queue_retry_loop(self):
+        while not self.stop_event.wait(QUEUE_RETRY_INTERVAL):
+            try:
+                self.store.retry_queue()
+            except Exception:
+                log.exception("Queue retry failed")
+
+    # -- lifecycle -----------------------------------------------------------
+
+    def run(self, log_only: bool = False):
+        threads = []
+        for cam in self.config.cameras:
+            t = threading.Thread(
+                target=self.camera_listener, args=(cam, log_only),
+                name=f"cam-{cam.name}", daemon=True,
+            )
+            t.start()
+            threads.append(t)
+        if not log_only:
+            worker = threading.Thread(target=self.alpr_worker, name="alpr", daemon=True)
+            worker.start()
+            threads.append(worker)
+            retry = threading.Thread(target=self.queue_retry_loop, name="pb-retry", daemon=True)
+            retry.start()
+            threads.append(retry)
+
+        log.info("Service started with %d camera(s)%s",
+                 len(self.config.cameras), " [log-events mode]" if log_only else "")
+        try:
+            while not self.stop_event.is_set():
+                time.sleep(1)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self.stop_event.set()
+            log.info("Shutting down")
+
+
+def run_single_image(config, image_path: str, save: bool):
+    jpeg = Path(image_path).read_bytes()
+    recognizer = PlateRecognizer(config.alpr)
+    reads = recognizer.read_plates(jpeg)
+    if not reads:
+        print("No plate detected")
+        return 1
+    for read in reads:
+        print(f"plate={read.plate} confidence={read.confidence:.3f} valid={read.valid}")
+    if save:
+        store = PocketBaseStore(config.pocketbase, config.queue_dir)
+        best = reads[0]
+        stored = store.save(
+            {
+                "plate": best.plate,
+                "confidence": round(best.confidence, 4),
+                "valid": best.valid,
+                "camera": "cli",
+                "event_type": "manual",
+            },
+            jpeg,
+        )
+        print("Stored in PocketBase" if stored else "PocketBase offline, record queued")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Hikvision -> ALPR -> PocketBase service")
+    parser.add_argument("--config", help="Path to config.toml")
+    parser.add_argument("--log-events", action="store_true",
+                        help="Log all raw camera events (no ALPR), to discover event types")
+    parser.add_argument("--image", help="Run ALPR on a single image file and exit")
+    parser.add_argument("--save", action="store_true",
+                        help="With --image: also store the result in PocketBase")
+    args = parser.parse_args()
+
+    config = load_config(args.config)
+    logging.basicConfig(
+        level=getattr(logging, config.log_level.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stdout,
+    )
+
+    if args.image:
+        sys.exit(run_single_image(config, args.image, args.save))
+
+    service = Service(config)
+    signal.signal(signal.SIGTERM, lambda *_: service.stop_event.set())
+    service.run(log_only=args.log_events)
+
+
+if __name__ == "__main__":
+    main()

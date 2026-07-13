@@ -1,0 +1,40 @@
+# Copy to config.toml and edit. Passwords can be inline or "env:VAR_NAME".
+
+[[cameras]]
+name = "cam-60"
+host = "192.168.60.20"
+username = "admin"
+password = "env:CAM60_PASSWORD"
+snapshot_channel = 101
+# Adjust after running with --log-events against the real cameras:
+event_types = ["VMD", "fielddetection", "vehicledetection"]
+detection_targets = ["vehicle"]
+cooldown_seconds = 5.0
+
+[[cameras]]
+name = "cam-50"
+host = "192.168.50.20"
+username = "admin"
+password = "env:CAM50_PASSWORD"
+snapshot_channel = 101
+event_types = ["VMD", "fielddetection", "vehicledetection"]
+detection_targets = ["vehicle"]
+cooldown_seconds = 5.0
+
+[pocketbase]
+url = "http://127.0.0.1:8090"
+collection = "plate_reads"
+# Superuser (or service user) credentials:
+identity = "pablo@telemaco.ar"
+password = "env:PB_PASSWORD"
+auth_collection = "_superusers"
+
+[alpr]
+detector_model = "yolo-v9-t-384-license-plate-end2end"
+ocr_model = "global-plates-mobile-vit-v2-model"
+min_confidence = 0.4
+
+[service]
+dedup_seconds = 60.0
+log_level = "INFO"
+# queue_dir = "/var/lib/plate-reader/queue"

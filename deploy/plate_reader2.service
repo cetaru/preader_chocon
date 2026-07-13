@@ -1,0 +1,21 @@
+[Unit]
+Description=License plate reader (Hikvision -> ALPR -> PocketBase)
+After=network-online.target pocketbase.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=plate
+Group=plate
+WorkingDirectory=/opt/plate/reader
+Environment=CAM60_PASSWORD=changeme
+Environment=CAM50_PASSWORD=changeme
+Environment=PB_PASSWORD=changeme
+ExecStart=/opt/plate/reader/venv/bin/python -m plate_reader
+Restart=always
+RestartSec=5
+MemoryMax=1G
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,4 @@
+fast-alpr>=0.3
+onnxruntime>=1.17
+requests>=2.31
+tomli>=2.0; python_version < "3.11"

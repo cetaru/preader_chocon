@@ -1,0 +1,16 @@
+[Unit]
+Description=PocketBase
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=plate
+Group=plate
+WorkingDirectory=/opt/plate/pb
+ExecStart=/opt/plate/pb/pocketbase serve --http=0.0.0.0:8090
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

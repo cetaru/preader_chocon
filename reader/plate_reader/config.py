@@ -1,0 +1,124 @@
+"""Configuration loading and validation for the plate reader service."""
+
+import logging
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+try:
+    import tomllib  # Python >= 3.11
+except ModuleNotFoundError:  # pragma: no cover
+    import tomli as tomllib  # Python 3.10
+
+log = logging.getLogger(__name__)
+
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.toml"
+
+
+@dataclass
+class CameraConfig:
+    name: str
+    host: str
+    username: str
+    password: str
+    snapshot_channel: int = 101
+    # Event types accepted as "vehicle passed". Empty list = accept all
+    # (useful until real payloads are known; adjust after --log-events).
+    event_types: list = field(default_factory=lambda: ["VMD", "fielddetection", "vehicledetection"])
+    # Only accept events whose detectionTarget matches (empty = don't filter by target).
+    detection_targets: list = field(default_factory=lambda: ["vehicle"])
+    cooldown_seconds: float = 5.0
+
+    @property
+    def base_url(self) -> str:
+        return f"http://{self.host}"
+
+
+@dataclass
+class PocketBaseConfig:
+    url: str = "http://127.0.0.1:8090"
+    collection: str = "plate_reads"
+    identity: str = ""
+    password: str = ""
+    # Auth collection to authenticate against; "_superusers" for PB >= 0.23 admin.
+    auth_collection: str = "_superusers"
+
+
+@dataclass
+class AlprConfig:
+    detector_model: str = "yolo-v9-t-384-license-plate-end2end"
+    ocr_model: str = "global-plates-mobile-vit-v2-model"
+    min_confidence: float = 0.4
+
+
+@dataclass
+class AppConfig:
+    cameras: list
+    pocketbase: PocketBaseConfig
+    alpr: AlprConfig
+    queue_dir: Path
+    dedup_seconds: float = 60.0
+    log_level: str = "INFO"
+
+
+def load_config(path: "str | Path | None" = None) -> AppConfig:
+    config_path = Path(path) if path else DEFAULT_CONFIG_PATH
+    if not config_path.exists():
+        raise FileNotFoundError(
+            f"Config file not found: {config_path}. "
+            f"Copy config.example.toml to config.toml and edit it."
+        )
+    with open(config_path, "rb") as fh:
+        raw = tomllib.load(fh)
+
+    cameras = []
+    for cam in raw.get("cameras", []):
+        cameras.append(
+            CameraConfig(
+                name=cam["name"],
+                host=cam["host"],
+                username=cam.get("username", "admin"),
+                password=_resolve_secret(cam.get("password", "")),
+                snapshot_channel=cam.get("snapshot_channel", 101),
+                event_types=cam.get("event_types", ["VMD", "fielddetection", "vehicledetection"]),
+                detection_targets=cam.get("detection_targets", ["vehicle"]),
+                cooldown_seconds=cam.get("cooldown_seconds", 5.0),
+            )
+        )
+    if not cameras:
+        raise ValueError("No cameras defined in config")
+
+    pb_raw = raw.get("pocketbase", {})
+    pocketbase = PocketBaseConfig(
+        url=pb_raw.get("url", "http://127.0.0.1:8090").rstrip("/"),
+        collection=pb_raw.get("collection", "plate_reads"),
+        identity=pb_raw.get("identity", ""),
+        password=_resolve_secret(pb_raw.get("password", "")),
+        auth_collection=pb_raw.get("auth_collection", "_superusers"),
+    )
+
+    alpr_raw = raw.get("alpr", {})
+    alpr = AlprConfig(
+        detector_model=alpr_raw.get("detector_model", AlprConfig.detector_model),
+        ocr_model=alpr_raw.get("ocr_model", AlprConfig.ocr_model),
+        min_confidence=alpr_raw.get("min_confidence", AlprConfig.min_confidence),
+    )
+
+    service_raw = raw.get("service", {})
+    queue_dir = Path(service_raw.get("queue_dir", config_path.parent / "queue"))
+
+    return AppConfig(
+        cameras=cameras,
+        pocketbase=pocketbase,
+        alpr=alpr,
+        queue_dir=queue_dir,
+        dedup_seconds=service_raw.get("dedup_seconds", 60.0),
+        log_level=service_raw.get("log_level", "INFO"),
+    )
+
+
+def _resolve_secret(value: str) -> str:
+    """Allow values like "env:VAR_NAME" to be read from the environment."""
+    if value.startswith("env:"):
+        return os.environ.get(value[4:], "")
+    return value

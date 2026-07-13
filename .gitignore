@@ -1,0 +1,7 @@
+reader/venv/
+reader/queue/
+reader/config.toml
+pb/pb_data/
+__pycache__/
+*.pyc
+pb/pocketbase
