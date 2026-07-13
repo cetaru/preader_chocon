@@ -20,6 +20,7 @@ from .alpr import PlateRecognizer
 from .config import load_config
 from .hikvision import HikvisionCamera
 from .store import PocketBaseStore
+from .webserver import start_webserver
 
 log = logging.getLogger("plate_reader")
 
@@ -140,6 +141,8 @@ class Service:
             retry = threading.Thread(target=self.queue_retry_loop, name="pb-retry", daemon=True)
             retry.start()
             threads.append(retry)
+        if self.config.web.enabled:
+            threads.extend(start_webserver(self.config, self.stop_event))
 
         log.info("Service started with %d camera(s)%s",
                  len(self.config.cameras), " [log-events mode]" if log_only else "")

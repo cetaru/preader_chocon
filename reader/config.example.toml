@@ -34,6 +34,15 @@ detector_model = "yolo-v9-t-384-license-plate-end2end"
 ocr_model = "global-plates-mobile-vit-v2-model"
 min_confidence = 0.4
 
+[web]
+# HTTP server exposing the latest snapshot of each camera (for other apps):
+#   GET /cameras                    -> JSON status
+#   GET /cameras/<name>/latest.jpg  -> latest cached JPEG
+enabled = true
+host = "0.0.0.0"
+port = 8081
+snapshot_interval = 10.0  # seconds between camera snapshots
+
 [service]
 dedup_seconds = 60.0
 log_level = "INFO"

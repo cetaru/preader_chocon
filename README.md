@@ -15,6 +15,13 @@ local en una Raspberry Pi 4 (2GB), sin cloud.
 4. Se guarda en PocketBase (colección `plate_reads`) con la foto. Si PocketBase
    está caído, el registro se encola en disco y se reintenta cada 30s.
 
+Además expone un mini servidor HTTP (sección `[web]` de config, puerto 8081)
+con la última imagen de cada cámara, refrescada cada `snapshot_interval`
+segundos (default 10) — pensado para consumir desde otras aplicaciones:
+
+- `GET /cameras` — JSON con estado de todas las cámaras
+- `GET /cameras/<nombre>/latest.jpg` — última imagen cacheada (ej: `/cameras/cam-60/latest.jpg`)
+
 ## Estructura
 
 - `reader/` — servicio Python (`plate_reader`), config, script de setup de colección

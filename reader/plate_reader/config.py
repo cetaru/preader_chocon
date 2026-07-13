@@ -52,10 +52,19 @@ class AlprConfig:
 
 
 @dataclass
+class WebConfig:
+    enabled: bool = True
+    host: str = "0.0.0.0"
+    port: int = 8081
+    snapshot_interval: float = 10.0
+
+
+@dataclass
 class AppConfig:
     cameras: list
     pocketbase: PocketBaseConfig
     alpr: AlprConfig
+    web: WebConfig
     queue_dir: Path
     dedup_seconds: float = 60.0
     log_level: str = "INFO"
@@ -104,6 +113,14 @@ def load_config(path: "str | Path | None" = None) -> AppConfig:
         min_confidence=alpr_raw.get("min_confidence", AlprConfig.min_confidence),
     )
 
+    web_raw = raw.get("web", {})
+    web = WebConfig(
+        enabled=web_raw.get("enabled", True),
+        host=web_raw.get("host", "0.0.0.0"),
+        port=web_raw.get("port", 8081),
+        snapshot_interval=web_raw.get("snapshot_interval", 10.0),
+    )
+
     service_raw = raw.get("service", {})
     queue_dir = Path(service_raw.get("queue_dir", config_path.parent / "queue"))
 
@@ -111,6 +128,7 @@ def load_config(path: "str | Path | None" = None) -> AppConfig:
         cameras=cameras,
         pocketbase=pocketbase,
         alpr=alpr,
+        web=web,
         queue_dir=queue_dir,
         dedup_seconds=service_raw.get("dedup_seconds", 60.0),
         log_level=service_raw.get("log_level", "INFO"),
