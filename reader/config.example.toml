@@ -56,3 +56,10 @@ log_level = "INFO"
 # Snapshots of events with no plate found, for diagnosis (oldest pruned):
 # failed_dir = "/opt/plate/reader/failed"
 failed_max_files = 300  # 0 disables
+
+[cleanup]
+# Hourly cron (/etc/cron.d/plate-cleanup) deletes the oldest images above high_watermark:
+# first snapshots of failed events, then photos of the oldest plate reads (records are kept).
+high_watermark = 80      # % of disk used that triggers cleanup
+low_watermark = 70       # stop once usage is back under this
+keep_latest_photos = 50  # newest photos are never deleted

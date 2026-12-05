@@ -18,6 +18,10 @@ cp reader/requirements.txt reader/config.example.toml reader/setup_collection.py
 [ -d pb/pb_migrations ] && cp -r pb/pb_migrations "$INSTALL_DIR/pb/"
 [ -d pb/pb_public ] && cp -r pb/pb_public "$INSTALL_DIR/pb/"
 
+# Disk cleanup job (hourly cron; deletes the oldest images when the disk fills up)
+install -m 755 deploy/cleanup.sh "$INSTALL_DIR/reader/cleanup.sh"
+install -m 644 deploy/plate-cleanup.cron /etc/cron.d/plate-cleanup
+
 # Install any new dependencies (no-op if unchanged)
 "$INSTALL_DIR/reader/venv/bin/pip" install -q -r "$INSTALL_DIR/reader/requirements.txt"
 

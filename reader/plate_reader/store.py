@@ -97,6 +97,40 @@ class PocketBaseStore:
             resp.raise_for_status()
             return resp.json().get("items", [])
 
+    # -- photo cleanup ----------------------------------------------------
+
+    def _api(self, method: str, path: str, **kwargs) -> dict:
+        """Authenticated PocketBase call, retrying once on a stale token."""
+        for attempt in (1, 2):
+            token = self._authenticate()
+            resp = requests.request(
+                method, f"{self.config.url}{path}",
+                headers={"Authorization": token} if token else {},
+                timeout=15, **kwargs,
+            )
+            if resp.status_code == 401 and self._token and attempt == 1:
+                self._token = ""
+                continue
+            resp.raise_for_status()
+            return resp.json() if resp.content else {}
+
+    def list_with_photo(self, limit: int, oldest_first: bool) -> list:
+        """Records that still have a photo: id, created and photo file name."""
+        data = self._api(
+            "GET", f"/api/collections/{self.config.collection}/records",
+            params={
+                "sort": "created" if oldest_first else "-created",
+                "perPage": limit, "page": 1, "skipTotal": 1,
+                "filter": 'photo != ""', "fields": "id,collectionId,created,photo",
+            },
+        )
+        return data.get("items", [])
+
+    def clear_photo(self, record_id: str):
+        """Delete a record's photo file but keep the record (plate, camera, ...)."""
+        self._api("PATCH", f"/api/collections/{self.config.collection}/records/{record_id}",
+                  json={"photo": ""})
+
     # -- offline queue ----------------------------------------------------
 
     def _enqueue(self, record: dict, photo: "bytes | None"):

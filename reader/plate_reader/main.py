@@ -200,6 +200,10 @@ def main():
     parser.add_argument("--config", help="Path to config.toml")
     parser.add_argument("--log-events", action="store_true",
                         help="Log all raw camera events (no ALPR), to discover event types")
+    parser.add_argument("--cleanup", action="store_true",
+                        help="Delete the oldest images if the disk is above the high watermark, then exit")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="With --cleanup: only report what would be deleted")
     parser.add_argument("--image", help="Run ALPR on a single image file and exit")
     parser.add_argument("--save", action="store_true",
                         help="With --image: also store the result in PocketBase")
@@ -211,6 +215,11 @@ def main():
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         stream=sys.stdout,
     )
+
+    if args.cleanup:
+        from .cleanup import run_cleanup
+        store = PocketBaseStore(config.pocketbase, config.queue_dir)
+        sys.exit(run_cleanup(config, store, args.dry_run))
 
     if args.image:
         sys.exit(run_single_image(config, args.image, args.save))

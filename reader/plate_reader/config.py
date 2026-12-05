@@ -66,12 +66,21 @@ class WebConfig:
 
 
 @dataclass
+class CleanupConfig:
+    # Disk usage thresholds (percent of the filesystem holding the install dir).
+    high_watermark: float = 80.0  # start deleting old images above this
+    low_watermark: float = 70.0   # stop once usage is back under this
+    keep_latest_photos: int = 50  # newest photos are never deleted
+
+
+@dataclass
 class AppConfig:
     cameras: list
     pocketbase: PocketBaseConfig
     alpr: AlprConfig
     web: WebConfig
     queue_dir: Path
+    cleanup: CleanupConfig = field(default_factory=CleanupConfig)
     dedup_seconds: float = 60.0
     log_level: str = "INFO"
     # Snapshots of events where no plate was found are kept here for diagnosis.
@@ -133,6 +142,15 @@ def load_config(path: "str | Path | None" = None) -> AppConfig:
         snapshot_interval=web_raw.get("snapshot_interval", 10.0),
     )
 
+    cl_raw = raw.get("cleanup", {})
+    cleanup = CleanupConfig(
+        high_watermark=float(cl_raw.get("high_watermark", 80.0)),
+        low_watermark=float(cl_raw.get("low_watermark", 70.0)),
+        keep_latest_photos=int(cl_raw.get("keep_latest_photos", 50)),
+    )
+    if not 0 <= cleanup.low_watermark < cleanup.high_watermark <= 100:
+        raise ValueError("cleanup: need 0 <= low_watermark < high_watermark <= 100")
+
     service_raw = raw.get("service", {})
     queue_dir = Path(service_raw.get("queue_dir", config_path.parent / "queue"))
 
@@ -142,6 +160,7 @@ def load_config(path: "str | Path | None" = None) -> AppConfig:
         alpr=alpr,
         web=web,
         queue_dir=queue_dir,
+        cleanup=cleanup,
         dedup_seconds=service_raw.get("dedup_seconds", 60.0),
         log_level=service_raw.get("log_level", "INFO"),
         failed_dir=Path(service_raw.get("failed_dir", config_path.parent / "failed")),

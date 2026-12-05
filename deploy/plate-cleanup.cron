@@ -1,0 +1,3 @@
+# Hourly: if the disk is above the high watermark, delete the oldest images.
+# Output goes to the journal:  journalctl -t plate-cleanup
+17 * * * * root /opt/plate/reader/cleanup.sh 2>&1 | logger -t plate-cleanup
