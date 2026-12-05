@@ -8,12 +8,16 @@ Endpoints:
     GET /cameras                    -> JSON status of all cameras
     GET /cameras/<name>/latest.jpg  -> latest cached JPEG for that camera
                                        (404 unknown camera, 503 no image yet)
+    GET /plates/latest              -> JSON with the newest plate reads, newest first
+        ?limit=N      how many (default 10, max 100)
+        ?valid=true   only reads that match an Argentine plate format
 """
 
 import json
 import logging
 import threading
 import time
+from urllib.parse import parse_qs, urlparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .hikvision import HikvisionCamera
@@ -72,10 +76,20 @@ def snapshot_poller(cam_config, cache: SnapshotCache, interval: float, stop_even
         stop_event.wait(interval)
 
 
-def make_handler(cache: SnapshotCache, known_cameras: list):
+DEFAULT_PLATES_LIMIT = 10
+MAX_PLATES_LIMIT = 100
+
+
+def make_handler(cache: SnapshotCache, known_cameras: list, store, pb_config):
+    pb_port = urlparse(pb_config.url).port or 8090
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            path = self.path.split("?")[0].rstrip("/") or "/cameras"
+            parsed = urlparse(self.path)
+            path = parsed.path.rstrip("/") or "/cameras"
+            if path == "/plates/latest":
+                self._plates_latest(parse_qs(parsed.query))
+                return
             if path in ("/cameras", "/"):
                 self._send_json({"cameras": cache.status()})
                 return
@@ -99,10 +113,45 @@ def make_handler(cache: SnapshotCache, known_cameras: list):
                 return
             self._send_json({"error": "not found"}, status=404)
 
+        def _plates_latest(self, query: dict):
+            try:
+                limit = int(query.get("limit", [DEFAULT_PLATES_LIMIT])[0])
+            except ValueError:
+                self._send_json({"error": "limit must be an integer"}, status=400)
+                return
+            limit = max(1, min(limit, MAX_PLATES_LIMIT))
+            valid_only = query.get("valid", [""])[0].lower() in ("1", "true", "yes")
+            try:
+                records = store.list_latest(limit, valid_only)
+            except Exception as exc:
+                log.warning("plates/latest: PocketBase query failed: %s", exc)
+                self._send_json({"error": "database unavailable"}, status=502)
+                return
+            # Photo URLs point at PocketBase on the host the client used to reach us.
+            host = (self.headers.get("Host") or "localhost").rsplit(":", 1)[0]
+            plates = []
+            for rec in records:
+                photo = rec.get("photo")
+                plates.append({
+                    "id": rec.get("id"),
+                    "plate": rec.get("plate"),
+                    "confidence": rec.get("confidence"),
+                    "valid": rec.get("valid"),
+                    "camera": rec.get("camera"),
+                    "event_type": rec.get("event_type"),
+                    "created": rec.get("created"),
+                    "photo_url": (
+                        f"http://{host}:{pb_port}/api/files/{rec.get('collectionId')}"
+                        f"/{rec.get('id')}/{photo}" if photo else None
+                    ),
+                })
+            self._send_json({"count": len(plates), "plates": plates})
+
         def _send_json(self, payload: dict, status: int = 200):
             body = json.dumps(payload, indent=2).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -113,7 +162,7 @@ def make_handler(cache: SnapshotCache, known_cameras: list):
     return Handler
 
 
-def start_webserver(config, stop_event) -> "list[threading.Thread]":
+def start_webserver(config, stop_event, store) -> "list[threading.Thread]":
     """Start snapshot pollers and the HTTP server. Returns the started threads."""
     web = config.web
     cache = SnapshotCache()
@@ -127,7 +176,7 @@ def start_webserver(config, stop_event) -> "list[threading.Thread]":
         t.start()
         threads.append(t)
 
-    handler = make_handler(cache, [cam.name for cam in config.cameras])
+    handler = make_handler(cache, [cam.name for cam in config.cameras], store, config.pocketbase)
     server = ThreadingHTTPServer((web.host, web.port), handler)
 
     def serve_forever():

@@ -155,7 +155,7 @@ class Service:
             retry.start()
             threads.append(retry)
         if self.config.web.enabled:
-            threads.extend(start_webserver(self.config, self.stop_event))
+            threads.extend(start_webserver(self.config, self.stop_event, self.store))
 
         log.info("Service started with %d camera(s)%s",
                  len(self.config.cameras), " [log-events mode]" if log_only else "")

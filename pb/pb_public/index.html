@@ -11,6 +11,10 @@
   header { padding: 12px 16px; display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid #2a2a2a; }
   h1 { margin: 0; font-size: 1.1rem; font-weight: 600; }
   header span { font-size: .85rem; color: #999; }
+  .right { display: flex; align-items: center; gap: 12px; }
+  button { background: #2b6cb0; color: #fff; border: 0; border-radius: 6px; padding: 6px 14px; font: inherit; font-size: .9rem; cursor: pointer; }
+  button:hover { background: #3182ce; }
+  button:disabled { background: #444; cursor: default; }
   main { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 12px; padding: 12px; }
   figure { margin: 0; background: #1b1b1b; border-radius: 8px; overflow: hidden; }
   figcaption { display: flex; justify-content: space-between; padding: 8px 12px; font-size: .9rem; }
@@ -24,7 +28,10 @@
 <body>
 <header>
   <h1>Cámaras</h1>
-  <span>Se actualiza cada 45 s · imagen fija, no es video en vivo</span>
+  <div class="right">
+    <span>Se actualiza cada 45 s · imagen fija, no es video en vivo</span>
+    <button id="refresh" type="button">Actualizar</button>
+  </div>
 </header>
 <main id="grid"></main>
 <script>
@@ -62,9 +69,19 @@
     probe.src = `${cam.url}?t=${Date.now()}`;
   }
 
-  const tick = () => CAMERAS.forEach(refresh);
+  const btn = document.getElementById('refresh');
+  let timer;
+  function tick() {
+    CAMERAS.forEach(refresh);
+    clearInterval(timer);              // restart the 45 s countdown after any refresh
+    timer = setInterval(tick, REFRESH_MS);
+  }
+  btn.addEventListener('click', () => {
+    btn.disabled = true;               // brief lock to avoid hammering the cameras
+    setTimeout(() => { btn.disabled = false; }, 2000);
+    tick();
+  });
   tick();
-  setInterval(tick, REFRESH_MS);
 </script>
 </body>
 </html>

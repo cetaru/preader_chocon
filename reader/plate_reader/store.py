@@ -76,6 +76,27 @@ class PocketBaseStore:
         resp.raise_for_status()
         log.info("Stored plate read %s (id=%s)", record.get("plate"), resp.json().get("id"))
 
+    # -- reading ----------------------------------------------------------
+
+    def list_latest(self, limit: int = 10, valid_only: bool = False) -> list:
+        """Return the newest plate_reads records (newest first) as PocketBase dicts."""
+        params = {"sort": "-created", "perPage": limit, "page": 1, "skipTotal": 1}
+        if valid_only:
+            params["filter"] = "valid=true"
+        for attempt in (1, 2):
+            token = self._authenticate()
+            resp = requests.get(
+                f"{self.config.url}/api/collections/{self.config.collection}/records",
+                params=params,
+                headers={"Authorization": token} if token else {},
+                timeout=10,
+            )
+            if resp.status_code == 401 and self._token and attempt == 1:
+                self._token = ""  # stale token; re-authenticate once
+                continue
+            resp.raise_for_status()
+            return resp.json().get("items", [])
+
     # -- offline queue ----------------------------------------------------
 
     def _enqueue(self, record: dict, photo: "bytes | None"):
