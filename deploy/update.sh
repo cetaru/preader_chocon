@@ -16,6 +16,7 @@ cp -r reader/plate_reader "$INSTALL_DIR/reader/"
 cp -r reader/tools "$INSTALL_DIR/reader/" 2>/dev/null || true
 cp reader/requirements.txt reader/config.example.toml reader/setup_collection.py "$INSTALL_DIR/reader/"
 [ -d pb/pb_migrations ] && cp -r pb/pb_migrations "$INSTALL_DIR/pb/"
+[ -d pb/pb_public ] && cp -r pb/pb_public "$INSTALL_DIR/pb/"
 
 # Install any new dependencies (no-op if unchanged)
 "$INSTALL_DIR/reader/venv/bin/pip" install -q -r "$INSTALL_DIR/reader/requirements.txt"
