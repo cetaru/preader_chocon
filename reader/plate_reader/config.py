@@ -28,6 +28,9 @@ class CameraConfig:
     # Only accept events whose detectionTarget matches (empty = don't filter by target).
     detection_targets: list = field(default_factory=lambda: ["vehicle"])
     cooldown_seconds: float = 5.0
+    # Snapshots taken per event (the best ALPR read wins) and the pause between them.
+    burst_count: int = 4
+    burst_interval: float = 0.3
 
     @property
     def base_url(self) -> str:
@@ -68,6 +71,9 @@ class AppConfig:
     queue_dir: Path
     dedup_seconds: float = 60.0
     log_level: str = "INFO"
+    # Snapshots of events where no plate was found are kept here for diagnosis.
+    failed_dir: Path = Path("failed")
+    failed_max_files: int = 300  # 0 disables saving; oldest files are pruned
 
 
 def load_config(path: "str | Path | None" = None) -> AppConfig:
@@ -92,6 +98,8 @@ def load_config(path: "str | Path | None" = None) -> AppConfig:
                 event_types=cam.get("event_types", ["VMD", "fielddetection", "vehicledetection"]),
                 detection_targets=cam.get("detection_targets", ["vehicle"]),
                 cooldown_seconds=cam.get("cooldown_seconds", 5.0),
+                burst_count=max(1, int(cam.get("burst_count", 4))),
+                burst_interval=float(cam.get("burst_interval", 0.3)),
             )
         )
     if not cameras:
@@ -132,6 +140,8 @@ def load_config(path: "str | Path | None" = None) -> AppConfig:
         queue_dir=queue_dir,
         dedup_seconds=service_raw.get("dedup_seconds", 60.0),
         log_level=service_raw.get("log_level", "INFO"),
+        failed_dir=Path(service_raw.get("failed_dir", config_path.parent / "failed")),
+        failed_max_files=int(service_raw.get("failed_max_files", 300)),
     )
 
 

@@ -81,3 +81,24 @@ class PlateRecognizer:
             )
         reads.sort(key=lambda r: r.confidence, reverse=True)
         return reads
+
+
+def select_best_reads(frame_reads: list) -> list:
+    """Merge reads from several frames of one event into the final result.
+
+    `frame_reads` is a list of (frame_index, [PlateRead, ...]). Returns a list
+    of (frame_index, PlateRead): the best read per distinct plate text. If any
+    read matches an Argentine format, format-invalid reads are dropped as
+    probable OCR noise; if none does, only the single best read is kept.
+    """
+    best = {}
+    for idx, reads in frame_reads:
+        for read in reads:
+            cur = best.get(read.plate)
+            if cur is None or read.confidence > cur[1].confidence:
+                best[read.plate] = (idx, read)
+    items = sorted(best.values(), key=lambda it: it[1].confidence, reverse=True)
+    valid = [it for it in items if it[1].valid]
+    if valid:
+        return valid
+    return items[:1]

@@ -75,6 +75,26 @@ class HikvisionCamera:
             raise RuntimeError(f"Snapshot returned non-image content: {content_type}")
         return resp.content
 
+    def snapshot_burst(self, count: int, interval: float) -> list:
+        """Take `count` snapshots `interval` seconds apart.
+
+        Failed shots are skipped; raises only if every attempt failed.
+        """
+        frames = []
+        last_exc = None
+        for i in range(max(1, count)):
+            if i:
+                time.sleep(interval)
+            try:
+                frames.append(self.snapshot())
+            except Exception as exc:
+                last_exc = exc
+                log.warning("[%s] Burst snapshot %d/%d failed: %s",
+                            self.config.name, i + 1, count, exc)
+        if not frames:
+            raise last_exc
+        return frames
+
     def event_stream(self, stop_event):
         """Yield CameraEvent objects from the alertStream, reconnecting on failure.
 

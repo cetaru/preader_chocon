@@ -10,6 +10,8 @@ snapshot_channel = 101
 event_types = ["VMD", "fielddetection", "vehicledetection"]
 detection_targets = ["vehicle"]
 cooldown_seconds = 5.0
+burst_count = 4        # snapshots per event; the best read wins
+burst_interval = 0.3   # seconds between snapshots
 
 [[cameras]]
 name = "cam-50"
@@ -20,6 +22,8 @@ snapshot_channel = 101
 event_types = ["VMD", "fielddetection", "vehicledetection"]
 detection_targets = ["vehicle"]
 cooldown_seconds = 5.0
+burst_count = 4        # snapshots per event; the best read wins
+burst_interval = 0.3   # seconds between snapshots
 
 [pocketbase]
 url = "http://127.0.0.1:8090"
@@ -47,3 +51,6 @@ snapshot_interval = 10.0  # seconds between camera snapshots
 dedup_seconds = 60.0
 log_level = "INFO"
 # queue_dir = "/var/lib/plate-reader/queue"
+# Snapshots of events with no plate found, for diagnosis (oldest pruned):
+# failed_dir = "/opt/plate/reader/failed"
+failed_max_files = 300  # 0 disables

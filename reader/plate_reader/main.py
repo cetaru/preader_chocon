@@ -16,8 +16,9 @@ import threading
 import time
 from pathlib import Path
 
-from .alpr import PlateRecognizer
+from .alpr import PlateRecognizer, select_best_reads
 from .config import load_config
+from .failures import save_failed
 from .hikvision import HikvisionCamera
 from .store import PocketBaseStore
 from .webserver import start_webserver
@@ -25,13 +26,14 @@ from .webserver import start_webserver
 log = logging.getLogger("plate_reader")
 
 QUEUE_RETRY_INTERVAL = 30
+EARLY_EXIT_CONFIDENCE = 0.9  # stop analysing a burst after a valid read this good
 
 
 class Service:
     def __init__(self, config):
         self.config = config
         self.stop_event = threading.Event()
-        self.jobs = queue.Queue(maxsize=8)  # (camera_config, jpeg_bytes, event_type)
+        self.jobs = queue.Queue(maxsize=8)  # (camera_config, [jpeg_bytes], event_type)
         self.store = PocketBaseStore(config.pocketbase, config.queue_dir)
         self.recognizer = None  # loaded in the worker thread
         self._last_trigger = {}  # camera name -> monotonic time (cooldown)
@@ -61,16 +63,17 @@ class Service:
                 continue
             self._last_trigger[cam_config.name] = now
             log.info(
-                "[%s] Vehicle event (type=%s), taking snapshot",
-                cam_config.name, event.event_type,
+                "[%s] Vehicle event (type=%s), taking %d snapshot(s)",
+                cam_config.name, event.event_type, cam_config.burst_count,
             )
             try:
-                jpeg = camera.snapshot()
+                frames = camera.snapshot_burst(
+                    cam_config.burst_count, cam_config.burst_interval)
             except Exception as exc:
                 log.error("[%s] Snapshot failed: %s", cam_config.name, exc)
                 continue
             try:
-                self.jobs.put_nowait((cam_config, jpeg, event.event_type))
+                self.jobs.put_nowait((cam_config, frames, event.event_type))
             except queue.Full:
                 log.warning("[%s] ALPR queue full, dropping event", cam_config.name)
 
@@ -80,20 +83,28 @@ class Service:
         self.recognizer = PlateRecognizer(self.config.alpr)
         while not self.stop_event.is_set():
             try:
-                cam_config, jpeg, event_type = self.jobs.get(timeout=1)
+                cam_config, frames, event_type = self.jobs.get(timeout=1)
             except queue.Empty:
                 continue
             try:
-                self.process_snapshot(cam_config.name, jpeg, event_type)
+                self.process_snapshots(cam_config.name, frames, event_type)
             except Exception:
                 log.exception("[%s] Error processing snapshot", cam_config.name)
 
-    def process_snapshot(self, camera_name: str, jpeg: bytes, event_type: str):
-        reads = self.recognizer.read_plates(jpeg)
-        if not reads:
-            log.info("[%s] No plate found in snapshot", camera_name)
+    def process_snapshots(self, camera_name: str, frames: list, event_type: str):
+        frame_reads = []
+        for idx, jpeg in enumerate(frames):
+            reads = self.recognizer.read_plates(jpeg)
+            frame_reads.append((idx, reads))
+            if any(r.valid and r.confidence >= EARLY_EXIT_CONFIDENCE for r in reads):
+                break  # confident read, no need to spend CPU on the rest
+        best = select_best_reads(frame_reads)
+        if not best:
+            log.info("[%s] No plate found in %d snapshot(s)", camera_name, len(frames))
+            save_failed(self.config.failed_dir, self.config.failed_max_files,
+                        camera_name, frames)
             return
-        for read in reads:
+        for idx, read in best:
             key = (camera_name, read.plate)
             now = time.monotonic()
             if now - self._last_saved.get(key, -1e9) < self.config.dedup_seconds:
@@ -101,8 +112,9 @@ class Service:
                          camera_name, read.plate)
                 continue
             self._last_saved[key] = now
-            log.info("[%s] Plate %s (conf=%.2f, valid=%s)",
-                     camera_name, read.plate, read.confidence, read.valid)
+            log.info("[%s] Plate %s (conf=%.2f, valid=%s, frame %d/%d)",
+                     camera_name, read.plate, read.confidence, read.valid,
+                     idx + 1, len(frames))
             self.store.save(
                 {
                     "plate": read.plate,
@@ -111,7 +123,7 @@ class Service:
                     "camera": camera_name,
                     "event_type": event_type,
                 },
-                jpeg,
+                frames[idx],
             )
 
     # -- queue retry -------------------------------------------------------
