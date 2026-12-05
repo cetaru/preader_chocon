@@ -24,7 +24,7 @@
 <body>
 <header>
   <h1>Cámaras</h1>
-  <span>Se actualiza cada 5 s · imagen fija, no es video en vivo</span>
+  <span>Se actualiza cada 45 s · imagen fija, no es video en vivo</span>
 </header>
 <main id="grid"></main>
 <script>
@@ -34,7 +34,7 @@
     { id: 'cam-50', label: 'ENTRADA' },
     { id: 'cam-60', label: 'SALIDA' },
   ];
-  const REFRESH_MS = 5000;
+  const REFRESH_MS = 45000;
 
   const grid = document.getElementById('grid');
   for (const cam of CAMERAS) {
