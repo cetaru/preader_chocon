@@ -10,7 +10,8 @@ Endpoints:
                                        (404 unknown camera, 503 no image yet)
     GET /plates/latest              -> JSON with the newest plate reads, newest first
         ?limit=N      how many (default 10, max 100)
-        ?valid=true   only reads that match an Argentine plate format
+        ?valid=all    include reads that do not match an Argentine plate format
+                      (default: only valid reads)
 """
 
 import json
@@ -120,7 +121,8 @@ def make_handler(cache: SnapshotCache, known_cameras: list, store, pb_config):
                 self._send_json({"error": "limit must be an integer"}, status=400)
                 return
             limit = max(1, min(limit, MAX_PLATES_LIMIT))
-            valid_only = query.get("valid", [""])[0].lower() in ("1", "true", "yes")
+            # Valid reads only, unless the client explicitly asks for everything.
+            valid_only = query.get("valid", ["true"])[0].lower() not in ("all", "false", "0", "no")
             try:
                 records = store.list_latest(limit, valid_only)
             except Exception as exc:
