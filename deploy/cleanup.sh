@@ -4,6 +4,8 @@
 # (camera/PocketBase passwords) so config.toml's "env:" references resolve,
 # then runs the cleanup as the unprivileged "plate" user.
 set -euo pipefail
+# cron runs with a minimal PATH that lacks /usr/sbin (runuser, systemctl on some setups)
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 INSTALL_DIR="/opt/plate/reader"
 
