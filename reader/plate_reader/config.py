@@ -81,7 +81,7 @@ class AppConfig:
     web: WebConfig
     queue_dir: Path
     cleanup: CleanupConfig = field(default_factory=CleanupConfig)
-    dedup_seconds: float = 60.0
+    dedup_seconds: float = 300.0
     log_level: str = "INFO"
     # Snapshots of events where no plate was found are kept here for diagnosis.
     failed_dir: Path = Path("failed")
@@ -161,7 +161,7 @@ def load_config(path: "str | Path | None" = None) -> AppConfig:
         web=web,
         queue_dir=queue_dir,
         cleanup=cleanup,
-        dedup_seconds=service_raw.get("dedup_seconds", 60.0),
+        dedup_seconds=service_raw.get("dedup_seconds", 300.0),
         log_level=service_raw.get("log_level", "INFO"),
         failed_dir=Path(service_raw.get("failed_dir", config_path.parent / "failed")),
         failed_max_files=int(service_raw.get("failed_max_files", 300)),

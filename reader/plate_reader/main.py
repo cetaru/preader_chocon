@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .alpr import PlateRecognizer, select_best_reads
 from .config import load_config
+from .dedup import PlateDeduper
 from .failures import save_failed
 from .hikvision import HikvisionCamera
 from .store import PocketBaseStore
@@ -38,7 +39,7 @@ class Service:
         self.recognizer = None  # loaded in the worker thread
         self._rois = {cam.name: cam.roi for cam in config.cameras}
         self._last_trigger = {}  # camera name -> monotonic time (cooldown)
-        self._last_saved = {}  # (camera, plate) -> monotonic time (dedup)
+        self.deduper = PlateDeduper(config.dedup_seconds)
 
     # -- camera listeners -------------------------------------------------
 
@@ -106,13 +107,13 @@ class Service:
                         camera_name, frames)
             return
         for idx, read in best:
-            key = (camera_name, read.plate)
             now = time.monotonic()
-            if now - self._last_saved.get(key, -1e9) < self.config.dedup_seconds:
-                log.info("[%s] Duplicate plate %s within dedup window, skipping",
-                         camera_name, read.plate)
+            dup_of = self.deduper.find_duplicate(camera_name, read.plate, read.confidence, now)
+            if dup_of:
+                log.info("[%s] Plate %s (conf=%.2f) duplicates %s within dedup window, skipping",
+                         camera_name, read.plate, read.confidence, dup_of)
                 continue
-            self._last_saved[key] = now
+            self.deduper.add(camera_name, read.plate, read.confidence, now)
             log.info("[%s] Plate %s (conf=%.2f, valid=%s, frame %d/%d)",
                      camera_name, read.plate, read.confidence, read.valid,
                      idx + 1, len(frames))

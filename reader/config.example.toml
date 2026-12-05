@@ -50,7 +50,7 @@ port = 8081
 snapshot_interval = 10.0  # seconds between camera snapshots
 
 [service]
-dedup_seconds = 60.0
+dedup_seconds = 300.0  # same plate (or a 1-2 char OCR variant) on one camera is saved once per window
 log_level = "INFO"
 # queue_dir = "/var/lib/plate-reader/queue"
 # Snapshots of events with no plate found, for diagnosis (oldest pruned):
