@@ -36,6 +36,7 @@ class Service:
         self.jobs = queue.Queue(maxsize=8)  # (camera_config, [jpeg_bytes], event_type)
         self.store = PocketBaseStore(config.pocketbase, config.queue_dir)
         self.recognizer = None  # loaded in the worker thread
+        self._rois = {cam.name: cam.roi for cam in config.cameras}
         self._last_trigger = {}  # camera name -> monotonic time (cooldown)
         self._last_saved = {}  # (camera, plate) -> monotonic time (dedup)
 
@@ -94,7 +95,7 @@ class Service:
     def process_snapshots(self, camera_name: str, frames: list, event_type: str):
         frame_reads = []
         for idx, jpeg in enumerate(frames):
-            reads = self.recognizer.read_plates(jpeg)
+            reads = self.recognizer.read_plates(jpeg, self._rois.get(camera_name))
             frame_reads.append((idx, reads))
             if any(r.valid and r.confidence >= EARLY_EXIT_CONFIDENCE for r in reads):
                 break  # confident read, no need to spend CPU on the rest

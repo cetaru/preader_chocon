@@ -12,6 +12,7 @@ detection_targets = ["vehicle"]
 cooldown_seconds = 5.0
 burst_count = 4        # snapshots per event; the best read wins
 burst_interval = 0.3   # seconds between snapshots
+# roi = [x1, y1, x2, y2]  # fractions of the frame; only this area goes to the plate detector
 
 [[cameras]]
 name = "cam-50"
@@ -24,6 +25,7 @@ detection_targets = ["vehicle"]
 cooldown_seconds = 5.0
 burst_count = 4        # snapshots per event; the best read wins
 burst_interval = 0.3   # seconds between snapshots
+# roi = [x1, y1, x2, y2]  # fractions of the frame; only this area goes to the plate detector
 
 [pocketbase]
 url = "http://127.0.0.1:8090"

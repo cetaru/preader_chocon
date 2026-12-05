@@ -31,6 +31,9 @@ class CameraConfig:
     # Snapshots taken per event (the best ALPR read wins) and the pause between them.
     burst_count: int = 4
     burst_interval: float = 0.3
+    # Region of interest as fractions of the frame: (x1, y1, x2, y2). Only this
+    # area is passed to the plate detector (None = whole frame).
+    roi: "tuple | None" = None
 
     @property
     def base_url(self) -> str:
@@ -100,6 +103,7 @@ def load_config(path: "str | Path | None" = None) -> AppConfig:
                 cooldown_seconds=cam.get("cooldown_seconds", 5.0),
                 burst_count=max(1, int(cam.get("burst_count", 4))),
                 burst_interval=float(cam.get("burst_interval", 0.3)),
+                roi=_parse_roi(cam["name"], cam.get("roi")),
             )
         )
     if not cameras:
@@ -150,3 +154,16 @@ def _resolve_secret(value: str) -> str:
     if value.startswith("env:"):
         return os.environ.get(value[4:], "")
     return value
+
+
+def _parse_roi(camera: str, value) -> "tuple | None":
+    """Validate roi = [x1, y1, x2, y2] given as fractions of the frame (0..1)."""
+    if value is None:
+        return None
+    try:
+        x1, y1, x2, y2 = (float(v) for v in value)
+    except (TypeError, ValueError):
+        raise ValueError(f"[{camera}] roi must be 4 numbers: [x1, y1, x2, y2]")
+    if not (0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1):
+        raise ValueError(f"[{camera}] roi must satisfy 0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1")
+    return (x1, y1, x2, y2)

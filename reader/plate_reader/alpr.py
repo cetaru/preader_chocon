@@ -47,8 +47,12 @@ class PlateRecognizer:
         )
         log.info("ALPR models loaded")
 
-    def read_plates(self, jpeg_bytes: bytes) -> list:
-        """Run ALPR on a JPEG image, returning plate reads sorted by confidence."""
+    def read_plates(self, jpeg_bytes: bytes, roi: "tuple | None" = None) -> list:
+        """Run ALPR on a JPEG image, returning plate reads sorted by confidence.
+
+        `roi` = (x1, y1, x2, y2) fractions of the frame; only that area is analysed,
+        so the detector sees the plate at a higher effective resolution.
+        """
         import cv2
 
         img_array = np.frombuffer(jpeg_bytes, dtype=np.uint8)
@@ -57,6 +61,10 @@ class PlateRecognizer:
             log.error("Could not decode JPEG image")
             return []
 
+        if roi is not None:
+            h, w = frame.shape[:2]
+            x1, y1, x2, y2 = roi
+            frame = frame[int(y1 * h):int(y2 * h), int(x1 * w):int(x2 * w)]
         results = self.alpr.predict(frame)
         reads = []
         for result in results:
