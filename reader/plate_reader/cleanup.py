@@ -1,6 +1,6 @@
 """Free disk space by deleting the oldest images when the disk fills up.
 
-Order: snapshots of failed events first (diagnostic only), then the photos
+Order: shadow-mode sequences first (evaluation data), then snapshots of failed events (diagnostic only), then the photos
 attached to the oldest plate_reads records. The records themselves (plate,
 camera, confidence, ...) are kept; only the photo file is removed. The newest
 `keep_latest_photos` photos are never touched.
@@ -38,9 +38,24 @@ def run_cleanup(config, store, dry_run: bool = False) -> int:
         # Real usage after a deletion; a dry run only estimates it.
         return used - 100.0 * freed_bytes / total if dry_run else disk_used_pct(config.queue_dir)
 
+    freed = 0
+    # 0) Shadow-mode sequences (whole folders, oldest first).
+    from .shadow import dir_size, sequences
+    n_seq = 0
+    for seq in sequences(config.shadow.dir):
+        if used <= cfg.low_watermark:
+            break
+        size = dir_size(seq)
+        if not dry_run:
+            shutil.rmtree(seq, ignore_errors=True)
+        n_seq += 1
+        freed += size
+        used = after(freed)
+    if n_seq:
+        log.info("Deleted %d shadow sequence(s)", n_seq)
+
     # 1) Snapshots of events where no plate was found.
     n_failed = 0
-    freed = 0
     failed = sorted(config.failed_dir.glob("*.jpg"), key=lambda f: f.stat().st_mtime)
     for f in failed:
         if used <= cfg.low_watermark:

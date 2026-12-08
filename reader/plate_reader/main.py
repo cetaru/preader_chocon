@@ -21,6 +21,7 @@ from .config import load_config
 from .dedup import PlateDeduper
 from .failures import save_failed
 from .hikvision import HikvisionCamera
+from .shadow import ShadowRecorder
 from .store import PocketBaseStore
 from .webserver import start_webserver
 
@@ -40,6 +41,10 @@ class Service:
         self._rois = {cam.name: cam.roi for cam in config.cameras}
         self._last_trigger = {}  # camera name -> monotonic time (cooldown)
         self.deduper = PlateDeduper(config.dedup_seconds)
+        self.shadows = {}  # camera name -> ShadowRecorder (shadow mode only)
+        if config.shadow.enabled:
+            for cam in config.cameras:
+                self.shadows[cam.name] = ShadowRecorder(cam, config.shadow, self.stop_event)
 
     # -- camera listeners -------------------------------------------------
 
@@ -59,6 +64,9 @@ class Service:
                     cam_config.name, event.event_type, event.detection_target,
                 )
                 continue
+            shadow = self.shadows.get(cam_config.name)
+            if shadow:
+                shadow.trigger(event.event_type)
             now = time.monotonic()
             last = self._last_trigger.get(cam_config.name, 0.0)
             if now - last < cam_config.cooldown_seconds:
@@ -101,6 +109,15 @@ class Service:
             if any(r.valid and r.confidence >= EARLY_EXIT_CONFIDENCE for r in reads):
                 break  # confident read, no need to spend CPU on the rest
         best = select_best_reads(frame_reads)
+        shadow = self.shadows.get(camera_name)
+        if shadow:
+            shadow.note_result({
+                "frames": len(frames),
+                "analysed": len(frame_reads),
+                "reads": [{"frame": i, "plate": r.plate, "conf": round(r.confidence, 3),
+                           "valid": r.valid} for i, reads in frame_reads for r in reads],
+                "best": best[0][1].plate if best else None,
+            })
         if not best:
             log.info("[%s] No plate found in %d snapshot(s)", camera_name, len(frames))
             save_failed(self.config.failed_dir, self.config.failed_max_files,
@@ -155,6 +172,13 @@ class Service:
             retry = threading.Thread(target=self.queue_retry_loop, name="pb-retry", daemon=True)
             retry.start()
             threads.append(retry)
+        if not log_only:
+            for name, shadow in self.shadows.items():
+                t = threading.Thread(target=shadow.run, name=f"shadow-{name}", daemon=True)
+                t.start()
+                threads.append(t)
+            if self.shadows:
+                log.info("Shadow mode on: recording sequences to %s", self.config.shadow.dir)
         if self.config.web.enabled:
             threads.extend(start_webserver(self.config, self.stop_event, self.store))
 

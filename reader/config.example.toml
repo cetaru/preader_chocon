@@ -57,6 +57,17 @@ log_level = "INFO"
 # failed_dir = "/opt/plate/reader/failed"
 failed_max_files = 300  # 0 disables
 
+[shadow]
+# Shadow mode: on each vehicle event, also record a frame sequence (fps, until
+# `seconds` after the last event) for offline evaluation with tools/replay_shadow.py.
+# Does not change what the service reads or stores. ~15 MB per sequence.
+enabled = false
+# dir = "/opt/plate/reader/shadow"
+fps = 4.0
+seconds = 15.0
+max_seconds = 60.0
+max_mb = 3000      # oldest sequences deleted above this
+
 [cleanup]
 # Hourly cron (/etc/cron.d/plate-cleanup) deletes the oldest images above high_watermark:
 # first snapshots of failed events, then photos of the oldest plate reads (records are kept).

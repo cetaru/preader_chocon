@@ -74,6 +74,18 @@ class CleanupConfig:
 
 
 @dataclass
+class ShadowConfig:
+    # Shadow mode: record frame sequences around events for offline evaluation
+    # (see shadow.py). Does not change what the service reads or stores.
+    enabled: bool = False
+    dir: Path = Path("shadow")
+    fps: float = 4.0
+    seconds: float = 15.0      # keep recording this long after the last event
+    max_seconds: float = 60.0  # hard cap per sequence
+    max_mb: float = 3000.0     # oldest sequences are deleted above this
+
+
+@dataclass
 class AppConfig:
     cameras: list
     pocketbase: PocketBaseConfig
@@ -86,6 +98,7 @@ class AppConfig:
     # Snapshots of events where no plate was found are kept here for diagnosis.
     failed_dir: Path = Path("failed")
     failed_max_files: int = 300  # 0 disables saving; oldest files are pruned
+    shadow: ShadowConfig = field(default_factory=ShadowConfig)
 
 
 def load_config(path: "str | Path | None" = None) -> AppConfig:
@@ -151,6 +164,18 @@ def load_config(path: "str | Path | None" = None) -> AppConfig:
     if not 0 <= cleanup.low_watermark < cleanup.high_watermark <= 100:
         raise ValueError("cleanup: need 0 <= low_watermark < high_watermark <= 100")
 
+    sh_raw = raw.get("shadow", {})
+    shadow = ShadowConfig(
+        enabled=bool(sh_raw.get("enabled", False)),
+        dir=Path(sh_raw.get("dir", config_path.parent / "shadow")),
+        fps=float(sh_raw.get("fps", 4.0)),
+        seconds=float(sh_raw.get("seconds", 15.0)),
+        max_seconds=float(sh_raw.get("max_seconds", 60.0)),
+        max_mb=float(sh_raw.get("max_mb", 3000.0)),
+    )
+    if shadow.fps <= 0 or shadow.seconds <= 0 or shadow.max_seconds < shadow.seconds:
+        raise ValueError("shadow: need fps > 0, seconds > 0 and max_seconds >= seconds")
+
     service_raw = raw.get("service", {})
     queue_dir = Path(service_raw.get("queue_dir", config_path.parent / "queue"))
 
@@ -165,6 +190,7 @@ def load_config(path: "str | Path | None" = None) -> AppConfig:
         log_level=service_raw.get("log_level", "INFO"),
         failed_dir=Path(service_raw.get("failed_dir", config_path.parent / "failed")),
         failed_max_files=int(service_raw.get("failed_max_files", 300)),
+        shadow=shadow,
     )
 
 
