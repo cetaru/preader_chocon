@@ -1,4 +1,4 @@
-"""Service entrypoint: one listener thread per camera, one ALPR worker, queue retry.
+"""Service entrypoint: per camera a listener thread and an ALPR worker; queue retry.
 
 Usage:
     python -m plate_reader                    # normal service
@@ -37,11 +37,11 @@ class Service:
     def __init__(self, config):
         self.config = config
         self.stop_event = threading.Event()
-        self.jobs = queue.Queue(maxsize=8)  # (camera_config, [jpeg_bytes], event_type)
+        # One job queue and ALPR worker per camera, so following a vehicle on one
+        # camera never delays the other. Items: ([jpeg_bytes], event_type).
+        self.jobs = {cam.name: queue.Queue(maxsize=4) for cam in config.cameras}
         self._cameras = {cam.name: HikvisionCamera(cam) for cam in config.cameras}  # for follow-up shots
         self.store = PocketBaseStore(config.pocketbase, config.queue_dir)
-        self.recognizer = None  # loaded in the worker thread
-        self._rois = {cam.name: cam.roi for cam in config.cameras}
         self._last_trigger = {}  # camera name -> monotonic time (cooldown)
         self.deduper = PlateDeduper(config.dedup_seconds)
         self.shadows = {}  # camera name -> ShadowRecorder (shadow mode only)
@@ -86,25 +86,26 @@ class Service:
                 log.error("[%s] Snapshot failed: %s", cam_config.name, exc)
                 continue
             try:
-                self.jobs.put_nowait((cam_config, frames, event.event_type))
+                self.jobs[cam_config.name].put_nowait((frames, event.event_type))
             except queue.Full:
                 log.warning("[%s] ALPR queue full, dropping event", cam_config.name)
 
     # -- ALPR worker -------------------------------------------------------
 
-    def alpr_worker(self):
-        self.recognizer = PlateRecognizer(self.config.alpr)
+    def alpr_worker(self, cam_config):
+        recognizer = PlateRecognizer(self.config.alpr)  # one per worker: no shared ONNX sessions
+        jobs = self.jobs[cam_config.name]
         while not self.stop_event.is_set():
             try:
-                cam_config, frames, event_type = self.jobs.get(timeout=1)
+                frames, event_type = jobs.get(timeout=1)
             except queue.Empty:
                 continue
             try:
-                self.process_snapshots(cam_config, frames, event_type)
+                self.process_snapshots(recognizer, cam_config, frames, event_type)
             except Exception:
                 log.exception("[%s] Error processing snapshot", cam_config.name)
 
-    def follow_vehicle(self, cam_config, frames: list, frame_reads: list, target) -> None:
+    def follow_vehicle(self, recognizer, cam_config, frames: list, frame_reads: list, target) -> None:
         """Keep shooting while the plate `target` is small and still growing.
 
         Appends the new frames and their reads to `frames` / `frame_reads`.
@@ -132,7 +133,7 @@ class Service:
                 log.warning("[%s] Follow-up snapshot failed: %s", cam_config.name, exc)
                 stale += 1
             else:
-                reads = self.recognizer.read_plates(jpeg, cam_config.roi)
+                reads = recognizer.read_plates(jpeg, cam_config.roi)
                 height = max((r.height for r in reads if same(r)), default=0)
                 if height:
                     frames.append(jpeg)
@@ -148,18 +149,18 @@ class Service:
                  cam_config.name, target.plate, time.monotonic() - start, added,
                  first_height, biggest)
 
-    def process_snapshots(self, cam_config, frames: list, event_type: str):
+    def process_snapshots(self, recognizer, cam_config, frames: list, event_type: str):
         camera_name = cam_config.name
         frames = list(frames)
         frame_reads = []
         for idx, jpeg in enumerate(frames):
-            reads = self.recognizer.read_plates(jpeg, self._rois.get(camera_name))
+            reads = recognizer.read_plates(jpeg, cam_config.roi)
             frame_reads.append((idx, reads))
             if any(r.valid and r.confidence >= EARLY_EXIT_CONFIDENCE for r in reads):
                 break  # confident read, no need to spend CPU on the rest
         best = select_best_reads(frame_reads)
         if best:
-            self.follow_vehicle(cam_config, frames, frame_reads, best[0][1])
+            self.follow_vehicle(recognizer, cam_config, frames, frame_reads, best[0][1])
             best = select_best_reads(frame_reads)
         shadow = self.shadows.get(camera_name)
         if shadow:
@@ -218,9 +219,11 @@ class Service:
             t.start()
             threads.append(t)
         if not log_only:
-            worker = threading.Thread(target=self.alpr_worker, name="alpr", daemon=True)
-            worker.start()
-            threads.append(worker)
+            for cam in self.config.cameras:
+                worker = threading.Thread(target=self.alpr_worker, args=(cam,),
+                                          name=f"alpr-{cam.name}", daemon=True)
+                worker.start()
+                threads.append(worker)
             retry = threading.Thread(target=self.queue_retry_loop, name="pb-retry", daemon=True)
             retry.start()
             threads.append(retry)

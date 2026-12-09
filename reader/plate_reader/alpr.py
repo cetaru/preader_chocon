@@ -35,16 +35,28 @@ class PlateRecognizer:
     def __init__(self, config):
         # Imported lazily: fast_alpr pulls onnxruntime + opencv, which takes
         # a moment and is not needed for config validation or queue retries.
+        import onnxruntime as ort
         from fast_alpr import ALPR
 
         self.config = config
+        threads = getattr(config, "threads", 0)
         log.info(
-            "Loading ALPR models (detector=%s, ocr=%s)...",
-            config.detector_model, config.ocr_model,
+            "Loading ALPR models (detector=%s, ocr=%s, threads=%s)...",
+            config.detector_model, config.ocr_model, threads or "auto",
         )
+
+        def session_options():
+            opts = ort.SessionOptions()
+            if threads:
+                opts.intra_op_num_threads = threads
+                opts.inter_op_num_threads = 1
+            return opts
+
         self.alpr = ALPR(
             detector_model=config.detector_model,
             ocr_model=config.ocr_model,
+            detector_sess_options=session_options(),
+            ocr_sess_options=session_options(),
         )
         log.info("ALPR models loaded")
 

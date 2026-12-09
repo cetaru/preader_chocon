@@ -61,6 +61,9 @@ class AlprConfig:
     detector_model: str = "yolo-v9-t-384-license-plate-end2end"
     ocr_model: str = "global-plates-mobile-vit-v2-model"
     min_confidence: float = 0.4
+    # CPU threads per ONNX session. There is one ALPR worker per camera, so
+    # cameras x threads should not exceed the CPU cores (4 on a Pi 4).
+    threads: int = 2
 
 
 @dataclass
@@ -154,6 +157,7 @@ def load_config(path: "str | Path | None" = None) -> AppConfig:
         detector_model=alpr_raw.get("detector_model", AlprConfig.detector_model),
         ocr_model=alpr_raw.get("ocr_model", AlprConfig.ocr_model),
         min_confidence=alpr_raw.get("min_confidence", AlprConfig.min_confidence),
+        threads=max(1, int(alpr_raw.get("threads", AlprConfig.threads))),
     )
 
     web_raw = raw.get("web", {})

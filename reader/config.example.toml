@@ -44,6 +44,7 @@ auth_collection = "_superusers"
 detector_model = "yolo-v9-t-384-license-plate-end2end"
 ocr_model = "global-plates-mobile-vit-v2-model"
 min_confidence = 0.4
+threads = 2   # CPU threads per camera worker (one worker per camera; 2 cameras x 2 = 4 cores)
 
 [web]
 # HTTP server exposing the latest snapshot of each camera (for other apps):
