@@ -29,6 +29,8 @@ log = logging.getLogger("plate_reader")
 
 QUEUE_RETRY_INTERVAL = 30
 EARLY_EXIT_CONFIDENCE = 0.9  # stop analysing a burst after a valid read this good
+FOLLOW_GROWTH = 1.05  # a plate "grew" if it is at least 5% taller than the biggest so far
+FOLLOW_PATIENCE = 2   # stop following after this many frames without growth or without the plate
 
 
 class Service:
@@ -36,6 +38,7 @@ class Service:
         self.config = config
         self.stop_event = threading.Event()
         self.jobs = queue.Queue(maxsize=8)  # (camera_config, [jpeg_bytes], event_type)
+        self._cameras = {cam.name: HikvisionCamera(cam) for cam in config.cameras}  # for follow-up shots
         self.store = PocketBaseStore(config.pocketbase, config.queue_dir)
         self.recognizer = None  # loaded in the worker thread
         self._rois = {cam.name: cam.roi for cam in config.cameras}
@@ -97,11 +100,57 @@ class Service:
             except queue.Empty:
                 continue
             try:
-                self.process_snapshots(cam_config.name, frames, event_type)
+                self.process_snapshots(cam_config, frames, event_type)
             except Exception:
                 log.exception("[%s] Error processing snapshot", cam_config.name)
 
-    def process_snapshots(self, camera_name: str, frames: list, event_type: str):
+    def follow_vehicle(self, cam_config, frames: list, frame_reads: list, target) -> None:
+        """Keep shooting while the plate `target` is small and still growing.
+
+        Appends the new frames and their reads to `frames` / `frame_reads`.
+        Stops when the plate stops growing or disappears for FOLLOW_PATIENCE
+        frames in a row, or after follow_max_seconds.
+        """
+        from .alpr import SAME_VEHICLE_MAX_EDITS
+        from .dedup import edit_distance
+
+        def same(r):
+            return edit_distance(r.plate, target.plate) <= SAME_VEHICLE_MAX_EDITS
+
+        biggest = max((r.height for _, reads in frame_reads for r in reads if same(r)), default=0)
+        if not cam_config.follow_min_height or biggest >= cam_config.follow_min_height:
+            return
+        camera = self._cameras[cam_config.name]
+        start = time.monotonic()
+        deadline = start + cam_config.follow_max_seconds
+        first_height, stale, added = biggest, 0, 0
+        while time.monotonic() + cam_config.follow_interval < deadline and not self.stop_event.is_set():
+            time.sleep(cam_config.follow_interval)
+            try:
+                jpeg = camera.snapshot()
+            except Exception as exc:
+                log.warning("[%s] Follow-up snapshot failed: %s", cam_config.name, exc)
+                stale += 1
+            else:
+                reads = self.recognizer.read_plates(jpeg, cam_config.roi)
+                height = max((r.height for r in reads if same(r)), default=0)
+                if height:
+                    frames.append(jpeg)
+                    frame_reads.append((len(frames) - 1, reads))
+                    added += 1
+                if height >= biggest * FOLLOW_GROWTH:
+                    biggest, stale = height, 0
+                else:
+                    stale += 1
+            if stale >= FOLLOW_PATIENCE:
+                break
+        log.info("[%s] Followed %s for %.1fs: %d extra frame(s), plate %d -> %d px",
+                 cam_config.name, target.plate, time.monotonic() - start, added,
+                 first_height, biggest)
+
+    def process_snapshots(self, cam_config, frames: list, event_type: str):
+        camera_name = cam_config.name
+        frames = list(frames)
         frame_reads = []
         for idx, jpeg in enumerate(frames):
             reads = self.recognizer.read_plates(jpeg, self._rois.get(camera_name))
@@ -109,6 +158,9 @@ class Service:
             if any(r.valid and r.confidence >= EARLY_EXIT_CONFIDENCE for r in reads):
                 break  # confident read, no need to spend CPU on the rest
         best = select_best_reads(frame_reads)
+        if best:
+            self.follow_vehicle(cam_config, frames, frame_reads, best[0][1])
+            best = select_best_reads(frame_reads)
         shadow = self.shadows.get(camera_name)
         if shadow:
             shadow.note_result({
@@ -131,9 +183,9 @@ class Service:
                          camera_name, read.plate, read.confidence, dup_of)
                 continue
             self.deduper.add(camera_name, read.plate, read.confidence, now)
-            log.info("[%s] Plate %s (conf=%.2f, valid=%s, frame %d/%d)",
+            log.info("[%s] Plate %s (conf=%.2f, valid=%s, frame %d/%d, %d px)",
                      camera_name, read.plate, read.confidence, read.valid,
-                     idx + 1, len(frames))
+                     idx + 1, len(frames), read.height)
             self.store.save(
                 {
                     "plate": read.plate,

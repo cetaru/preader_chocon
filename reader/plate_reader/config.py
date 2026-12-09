@@ -31,6 +31,12 @@ class CameraConfig:
     # Snapshots taken per event (the best ALPR read wins) and the pause between them.
     burst_count: int = 4
     burst_interval: float = 0.3
+    # Follow-up: if the plate read in the burst is smaller than follow_min_height
+    # pixels (vehicle still far), keep taking snapshots every follow_interval s
+    # while it keeps growing, for at most follow_max_seconds. 0 disables it.
+    follow_min_height: int = 40
+    follow_interval: float = 0.4
+    follow_max_seconds: float = 10.0
     # Region of interest as fractions of the frame: (x1, y1, x2, y2). Only this
     # area is passed to the plate detector (None = whole frame).
     roi: "tuple | None" = None
@@ -125,6 +131,9 @@ def load_config(path: "str | Path | None" = None) -> AppConfig:
                 cooldown_seconds=cam.get("cooldown_seconds", 5.0),
                 burst_count=max(1, int(cam.get("burst_count", 4))),
                 burst_interval=float(cam.get("burst_interval", 0.3)),
+                follow_min_height=max(0, int(cam.get("follow_min_height", 40))),
+                follow_interval=max(0.1, float(cam.get("follow_interval", 0.4))),
+                follow_max_seconds=max(0.0, float(cam.get("follow_max_seconds", 10.0))),
                 roi=_parse_roi(cam["name"], cam.get("roi")),
             )
         )

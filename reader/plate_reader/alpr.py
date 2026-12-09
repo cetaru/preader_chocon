@@ -18,6 +18,7 @@ class PlateRead:
     plate: str
     confidence: float
     valid: bool
+    height: int = 0  # plate box height in pixels (bigger = closer to the camera)
 
 
 def normalize_plate(text: str) -> str:
@@ -80,29 +81,63 @@ class PlateRecognizer:
             if confidence < self.config.min_confidence:
                 log.info("Discarding low-confidence read %s (%.2f)", plate, confidence)
                 continue
+            box = result.detection.bounding_box
             reads.append(
                 PlateRead(
                     plate=plate,
                     confidence=confidence,
                     valid=validate_argentine_plate(plate),
+                    height=int(box.y2 - box.y1),
                 )
             )
         reads.sort(key=lambda r: r.confidence, reverse=True)
         return reads
 
 
+SAME_VEHICLE_MAX_EDITS = 2  # reads this close to the best one belong to the same plate
+
+
+def _edit_distance(a: str, b: str) -> int:
+    from .dedup import edit_distance
+    return edit_distance(a, b)
+
+
 def select_best_reads(frame_reads: list) -> list:
     """Merge reads from several frames of one event into the final result.
 
     `frame_reads` is a list of (frame_index, [PlateRead, ...]). Returns at most
-    one (frame_index, PlateRead): the best read of the burst. A burst spans about
-    a second, so it is treated as one vehicle; different texts across frames are
-    OCR variations of the same plate, not different cars. Reads matching an
-    Argentine format win over invalid ones, then the highest confidence.
+    one (frame_index, PlateRead). The event is treated as one vehicle:
+
+    1. the anchor is the best read (Argentine format first, then confidence);
+    2. reads within SAME_VEHICLE_MAX_EDITS of it are OCR variants of that plate
+       and are voted character by character, weighted by confidence (the vote
+       wins only if it is a valid plate, or the anchor is not);
+    3. the returned frame is the one where that plate looks biggest, so the
+       stored photo shows the vehicle as close as it got.
     """
-    best = None
+    anchor = None
     for idx, reads in frame_reads:
         for read in reads:
-            if best is None or (read.valid, read.confidence) > (best[1].valid, best[1].confidence):
-                best = (idx, read)
-    return [best] if best else []
+            if anchor is None or (read.valid, read.confidence) > (anchor.valid, anchor.confidence):
+                anchor = read
+    if anchor is None:
+        return []
+    group = [(idx, r) for idx, reads in frame_reads for r in reads
+             if _edit_distance(r.plate, anchor.plate) <= SAME_VEHICLE_MAX_EDITS]
+
+    text = anchor.plate
+    same_len = [r for _, r in group if len(r.plate) == len(anchor.plate)]
+    if len(same_len) >= 3:  # with 1-2 reads the vote just returns the anchor
+        voted = ""
+        for pos in range(len(anchor.plate)):
+            weight = {}
+            for r in same_len:
+                weight[r.plate[pos]] = weight.get(r.plate[pos], 0.0) + r.confidence
+            voted += max(weight, key=weight.get)
+        if validate_argentine_plate(voted) or not anchor.valid:
+            text = voted
+    exact = [r.confidence for _, r in group if r.plate == text]
+    confidence = max(exact) if exact else sum(r.confidence for _, r in group) / len(group)
+    idx, biggest = max(group, key=lambda g: (g[1].height, g[1].confidence))
+    return [(idx, PlateRead(plate=text, confidence=confidence,
+                            valid=validate_argentine_plate(text), height=biggest.height))]

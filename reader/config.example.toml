@@ -12,6 +12,11 @@ detection_targets = ["vehicle"]
 cooldown_seconds = 5.0
 burst_count = 4        # snapshots per event; the best read wins
 burst_interval = 0.3   # seconds between snapshots
+# If the plate read is smaller than this (px tall, car still far), keep taking
+# snapshots while it grows and keep the biggest one. 0 = off.
+follow_min_height = 40
+follow_interval = 0.4      # seconds between follow-up snapshots
+follow_max_seconds = 10.0
 # roi = [x1, y1, x2, y2]  # fractions of the frame; only this area goes to the plate detector
 
 [[cameras]]
