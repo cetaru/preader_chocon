@@ -29,6 +29,53 @@ def validate_argentine_plate(text: str) -> bool:
     return bool(MERCOSUR_RE.match(text) or LEGACY_RE.match(text))
 
 
+# Characters the OCR confuses between letters and digits, by the kind of slot
+# they fall in. Used only to repair reads that are one or two such swaps away
+# from a valid Argentine plate.
+TO_LETTER = {"0": "O", "1": "I", "2": "Z", "4": "A", "5": "S", "6": "G", "7": "T", "8": "B"}
+TO_DIGIT = {"O": "0", "Q": "0", "D": "0", "U": "0", "I": "1", "L": "1", "Z": "2",
+            "A": "4", "S": "5", "G": "6", "T": "7", "B": "8"}
+FORMAT_SLOTS = {7: "LLDDDLL", 6: "LLLDDD"}  # Mercosur, legacy
+MAX_FORMAT_FIXES = 2
+MIN_FORMAT_FIX_CONFIDENCE = 0.8  # below this the "plate" may be a sticker or sign
+
+
+def fix_plate_format(text: str, confidence: float) -> "str | None":
+    """Return `text` repaired to an Argentine format, or None if it can't be.
+
+    Only letter/digit look-alike swaps in the wrong kind of slot are fixed, at
+    most MAX_FORMAT_FIXES of them, and only for confident reads.
+    """
+    slots = FORMAT_SLOTS.get(len(text))
+    if not slots or confidence < MIN_FORMAT_FIX_CONFIDENCE:
+        return None
+    out, fixes = [], 0
+    for ch, slot in zip(text, slots):
+        if slot == "L" and ch.isdigit():
+            ch, fixes = TO_LETTER.get(ch), fixes + 1
+        elif slot == "D" and ch.isalpha():
+            ch, fixes = TO_DIGIT.get(ch), fixes + 1
+        if ch is None or fixes > MAX_FORMAT_FIXES:
+            return None
+        out.append(ch)
+    fixed = "".join(out)
+    return fixed if fixes and validate_argentine_plate(fixed) else None
+
+
+# Plate box shape limits (width / height and height in pixels). Real plates
+# measured 1.7-3.5 wide per unit of height and under ~60 px tall; signs and
+# the booth on cam-60 came out as tall narrow boxes.
+MIN_PLATE_ASPECT = 1.4
+MAX_PLATE_ASPECT = 5.0
+MAX_PLATE_HEIGHT = 150
+
+
+def plausible_plate_box(width: float, height: float) -> bool:
+    if height <= 0:
+        return False
+    return MIN_PLATE_ASPECT <= width / height <= MAX_PLATE_ASPECT and height <= MAX_PLATE_HEIGHT
+
+
 class PlateRecognizer:
     """Wrapper around fast_alpr.ALPR. Models are downloaded on first use."""
 
@@ -94,12 +141,22 @@ class PlateRecognizer:
                 log.info("Discarding low-confidence read %s (%.2f)", plate, confidence)
                 continue
             box = result.detection.bounding_box
+            width, height = box.x2 - box.x1, box.y2 - box.y1
+            if not plausible_plate_box(width, height):
+                log.info("Discarding %s: box %dx%d px is not plate-shaped", plate, width, height)
+                continue
+            valid = validate_argentine_plate(plate)
+            if not valid:
+                fixed = fix_plate_format(plate, confidence)
+                if fixed:
+                    log.info("Format fix %s -> %s (%.2f)", plate, fixed, confidence)
+                    plate, valid = fixed, True
             reads.append(
                 PlateRead(
                     plate=plate,
                     confidence=confidence,
-                    valid=validate_argentine_plate(plate),
-                    height=int(box.y2 - box.y1),
+                    valid=valid,
+                    height=int(height),
                 )
             )
         reads.sort(key=lambda r: r.confidence, reverse=True)
