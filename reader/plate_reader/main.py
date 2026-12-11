@@ -21,6 +21,7 @@ from .config import load_config
 from .dedup import PlateDeduper
 from .failures import save_failed
 from .hikvision import HikvisionCamera
+from .remote_sync import RemoteSync
 from .shadow import ShadowRecorder
 from .store import PocketBaseStore
 from .webserver import start_webserver
@@ -227,6 +228,12 @@ class Service:
             retry = threading.Thread(target=self.queue_retry_loop, name="pb-retry", daemon=True)
             retry.start()
             threads.append(retry)
+            if self.config.remote.enabled:
+                sync = RemoteSync(self.config.remote, self.store,
+                                  self.config.queue_dir.parent / "remote_sync.json", self.stop_event)
+                t = threading.Thread(target=sync.run, name="remote-sync", daemon=True)
+                t.start()
+                threads.append(t)
         if not log_only:
             for name, shadow in self.shadows.items():
                 t = threading.Thread(target=shadow.run, name=f"shadow-{name}", daemon=True)

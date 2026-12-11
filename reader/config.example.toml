@@ -40,6 +40,19 @@ identity = "pablo@telemaco.ar"
 password = "env:PB_PASSWORD"
 auth_collection = "_superusers"
 
+# Copy every plate read to a remote PocketBase (optional). The local one stays
+# the source of truth; the copy catches up after internet outages.
+# [pocketbase_remote]
+# enabled = true
+# url = "https://pb.example.com"
+# collection = "plate_reads"
+# identity = "lector-sitio@example.com"
+# password = "env:PB_REMOTE_PASSWORD"
+# auth_collection = "readers"
+# site = "sitio"
+# photos = true
+# since = ""        # e.g. "2026-12-01" to skip older records
+
 [alpr]
 detector_model = "yolo-v9-t-384-license-plate-end2end"
 ocr_model = "global-plates-mobile-vit-v2-model"

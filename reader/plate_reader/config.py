@@ -57,6 +57,21 @@ class PocketBaseConfig:
 
 
 @dataclass
+class RemoteConfig:
+    """Copy of every local plate read to a remote PocketBase (see remote_sync.py)."""
+    enabled: bool = False
+    url: str = ""
+    collection: str = "plate_reads"
+    identity: str = ""
+    password: str = ""
+    auth_collection: str = "readers"
+    site: str = ""
+    photos: bool = True
+    since: str = ""          # only send local records created at/after this ("" = all)
+    interval: float = 30.0   # seconds between sync passes
+
+
+@dataclass
 class AlprConfig:
     detector_model: str = "yolo-v9-t-384-license-plate-end2end"
     ocr_model: str = "global-plates-mobile-vit-v2-model"
@@ -98,6 +113,7 @@ class ShadowConfig:
 class AppConfig:
     cameras: list
     pocketbase: PocketBaseConfig
+    remote: "RemoteConfig"
     alpr: AlprConfig
     web: WebConfig
     queue_dir: Path
@@ -142,6 +158,22 @@ def load_config(path: "str | Path | None" = None) -> AppConfig:
         )
     if not cameras:
         raise ValueError("No cameras defined in config")
+
+    rm_raw = raw.get("pocketbase_remote", {})
+    remote = RemoteConfig(
+        enabled=bool(rm_raw.get("enabled", False)),
+        url=str(rm_raw.get("url", "")).rstrip("/"),
+        collection=rm_raw.get("collection", "plate_reads"),
+        identity=rm_raw.get("identity", ""),
+        password=_resolve_secret(rm_raw.get("password", "")),
+        auth_collection=rm_raw.get("auth_collection", "readers"),
+        site=rm_raw.get("site", ""),
+        photos=bool(rm_raw.get("photos", True)),
+        since=str(rm_raw.get("since", "")),
+        interval=max(5.0, float(rm_raw.get("interval", 30.0))),
+    )
+    if remote.enabled and not (remote.url and remote.identity and remote.password and remote.site):
+        raise ValueError("[pocketbase_remote] needs url, identity, password and site when enabled")
 
     pb_raw = raw.get("pocketbase", {})
     pocketbase = PocketBaseConfig(
@@ -195,6 +227,7 @@ def load_config(path: "str | Path | None" = None) -> AppConfig:
     return AppConfig(
         cameras=cameras,
         pocketbase=pocketbase,
+        remote=remote,
         alpr=alpr,
         web=web,
         queue_dir=queue_dir,
