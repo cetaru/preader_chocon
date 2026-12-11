@@ -22,9 +22,61 @@ log = logging.getLogger(__name__)
 PAGE_SIZE = 50
 
 
+def fetch_photo(store, record: dict) -> "bytes | None":
+    """Download a local record's photo, or None."""
+    if not record.get("photo"):
+        return None
+    token = store._authenticate()
+    resp = requests.get(
+        f"{store.config.url}/api/files/{record['collectionId']}/{record['id']}/{record['photo']}",
+        headers={"Authorization": token} if token else {}, timeout=30,
+    )
+    return resp.content if resp.ok else None
+
+
+def _bool(value) -> str:
+    return "true" if value else "false"
+
+
+def plate_read_fields(rec: dict) -> dict:
+    return {
+        "plate": rec["plate"],
+        "confidence": rec.get("confidence", 0),
+        "valid": _bool(rec.get("valid")),
+        "camera": rec.get("camera", ""),
+        "event_type": rec.get("event_type", ""),
+        "captured_at": rec["created"],
+        "height": rec.get("height") or 0,
+        "direction": rec.get("direction") or "",
+    }
+
+
+def passage_fields(rec: dict) -> dict:
+    return {
+        "plate": rec["plate"],
+        "valid": _bool(rec.get("valid")),
+        "confidence": rec.get("confidence", 0),
+        "direction": rec.get("direction") or "",
+        "first_seen": rec["first_seen"],
+        "last_seen": rec["last_seen"],
+        "cameras": rec.get("cameras", ""),
+        "read_count": rec.get("read_count", 0),
+        "read_ids": json.dumps(rec.get("read_ids") or []),
+    }
+
+
 class RemoteSync:
-    def __init__(self, cfg, local_store, state_path: Path, stop_event):
+    def __init__(self, cfg, local_store, state_path: Path, stop_event,
+                 local_collection: str = "", remote_collection: str = "", fields=None,
+                 photo_getter=None):
+        """`fields(record) -> dict` gives the remote fields of a local record
+        (site, source_id and reader are added here); default: plate reads."""
         self.cfg = cfg
+        self.local_collection = local_collection or local_store.config.collection
+        self.remote_collection = remote_collection or cfg.collection
+        self.fields = fields or plate_read_fields
+        self.photo_getter = photo_getter or (lambda rec: fetch_photo(local_store, rec))
+        self._last_error = ""
         self.local = local_store
         self.state_path = Path(state_path)
         self.stop_event = stop_event
@@ -63,22 +115,13 @@ class RemoteSync:
 
     def _post(self, record: dict, photo: "bytes | None") -> str:
         """Post one record. Returns "sent" or "exists"; raises on other errors."""
-        data = {
-            "plate": record["plate"],
-            "confidence": record.get("confidence", 0),
-            "valid": "true" if record.get("valid") else "false",
-            "camera": record.get("camera", ""),
-            "event_type": record.get("event_type", ""),
-            "site": self.cfg.site,
-            "captured_at": record["created"],
-            "source_id": record["id"],
-        }
+        data = dict(self.fields(record), site=self.cfg.site, source_id=record["id"])
         for attempt in (1, 2):
             token = self._auth()
             data["reader"] = self._reader_id
             files = {"photo": ("photo.jpg", photo, "image/jpeg")} if photo else None
             resp = requests.post(
-                f"{self.cfg.url}/api/collections/{self.cfg.collection}/records",
+                f"{self.cfg.url}/api/collections/{self.remote_collection}/records",
                 data=data, files=files, headers={"Authorization": token}, timeout=30,
             )
             if resp.status_code == 401 and attempt == 1:
@@ -97,18 +140,11 @@ class RemoteSync:
         if cursor:
             params["filter"] = f'created >= "{cursor}"'
         data = self.local._api(
-            "GET", f"/api/collections/{self.local.config.collection}/records", params=params)
+            "GET", f"/api/collections/{self.local_collection}/records", params=params)
         return data.get("items", [])
 
     def _local_photo(self, record: dict) -> "bytes | None":
-        if not self.cfg.photos or not record.get("photo"):
-            return None
-        token = self.local._authenticate()
-        resp = requests.get(
-            f"{self.local.config.url}/api/files/{record['collectionId']}/{record['id']}/{record['photo']}",
-            headers={"Authorization": token} if token else {}, timeout=30,
-        )
-        return resp.content if resp.ok else None
+        return self.photo_getter(record) if self.cfg.photos else None
 
     # -- loop ---------------------------------------------------------------
 
@@ -128,14 +164,20 @@ class RemoteSync:
                 state["done"].append(rec["id"])
                 self._save_state(state)
                 processed += 1
-                log.info("Remote %s: %s %s (%s)", result, rec["plate"], rec["camera"], rec["created"])
+                log.info("Remote %s %s: %s (%s)", self.remote_collection, result,
+                         rec.get("plate"), rec["created"])
         return processed
 
     def run(self):
-        log.info("Remote sync to %s (site=%s) every %.0fs", self.cfg.url, self.cfg.site, self.cfg.interval)
+        log.info("Remote sync %s -> %s/%s (site=%s) every %.0fs", self.local_collection,
+                 self.cfg.url, self.remote_collection, self.cfg.site, self.cfg.interval)
         while not self.stop_event.is_set():
             try:
                 self.sync_once()
+                self._last_error = ""
             except (requests.RequestException, OSError, KeyError) as exc:
-                log.warning("Remote sync paused: %s", exc)
+                msg = str(exc)
+                if msg != self._last_error:  # don't repeat the same error every pass
+                    log.warning("Remote sync %s paused: %s", self.remote_collection, msg)
+                self._last_error = msg
             self.stop_event.wait(self.cfg.interval)

@@ -16,12 +16,13 @@ import threading
 import time
 from pathlib import Path
 
-from .alpr import PlateRecognizer, select_best_reads
+from .alpr import SAME_VEHICLE_MAX_EDITS, PlateRecognizer, plate_direction, select_best_reads
 from .config import load_config
-from .dedup import PlateDeduper
+from .dedup import PlateDeduper, edit_distance
 from .failures import save_failed
 from .hikvision import HikvisionCamera
-from .remote_sync import RemoteSync
+from .passages import PassageBuilder
+from .remote_sync import RemoteSync, fetch_photo, passage_fields
 from .shadow import ShadowRecorder
 from .store import PocketBaseStore
 from .webserver import start_webserver
@@ -29,7 +30,6 @@ from .webserver import start_webserver
 log = logging.getLogger("plate_reader")
 
 QUEUE_RETRY_INTERVAL = 30
-EARLY_EXIT_CONFIDENCE = 0.9  # stop analysing a burst after a valid read this good
 FOLLOW_GROWTH = 1.05  # a plate "grew" if it is at least 5% taller than the biggest so far
 FOLLOW_PATIENCE = 2   # stop following after this many frames without growth or without the plate
 
@@ -156,9 +156,7 @@ class Service:
         frame_reads = []
         for idx, jpeg in enumerate(frames):
             reads = recognizer.read_plates(jpeg, cam_config.roi)
-            frame_reads.append((idx, reads))
-            if any(r.valid and r.confidence >= EARLY_EXIT_CONFIDENCE for r in reads):
-                break  # confident read, no need to spend CPU on the rest
+            frame_reads.append((idx, reads))  # all frames: the size trend gives the direction
         best = select_best_reads(frame_reads)
         if best:
             self.follow_vehicle(recognizer, cam_config, frames, frame_reads, best[0][1])
@@ -177,6 +175,10 @@ class Service:
             save_failed(self.config.failed_dir, self.config.failed_max_files,
                         camera_name, frames)
             return
+        direction = plate_direction([
+            max((r.height for r in reads
+                 if edit_distance(r.plate, best[0][1].plate) <= SAME_VEHICLE_MAX_EDITS), default=0)
+            for _, reads in frame_reads])
         for idx, read in best:
             now = time.monotonic()
             dup_of = self.deduper.find_duplicate(camera_name, read.plate, read.confidence, now)
@@ -185,9 +187,9 @@ class Service:
                          camera_name, read.plate, read.confidence, dup_of)
                 continue
             self.deduper.add(camera_name, read.plate, read.confidence, now)
-            log.info("[%s] Plate %s (conf=%.2f, valid=%s, frame %d/%d, %d px)",
+            log.info("[%s] Plate %s (conf=%.2f, valid=%s, frame %d/%d, %d px, %s)",
                      camera_name, read.plate, read.confidence, read.valid,
-                     idx + 1, len(frames), read.height)
+                     idx + 1, len(frames), read.height, direction or "?")
             self.store.save(
                 {
                     "plate": read.plate,
@@ -195,9 +197,22 @@ class Service:
                     "valid": read.valid,
                     "camera": camera_name,
                     "event_type": event_type,
+                    "height": read.height,
+                    "direction": direction,
                 },
                 frames[idx],
             )
+
+    def _passage_photo(self, passage: dict) -> "bytes | None":
+        """A passage keeps no photo of its own: it points at its best read."""
+        if not passage.get("photo_read"):
+            return None
+        try:
+            read = self.store._api(
+                "GET", f"/api/collections/{self.config.pocketbase.collection}/records/{passage['photo_read']}")
+        except Exception:
+            return None
+        return fetch_photo(self.store, read)
 
     # -- queue retry -------------------------------------------------------
 
@@ -228,10 +243,25 @@ class Service:
             retry = threading.Thread(target=self.queue_retry_loop, name="pb-retry", daemon=True)
             retry.start()
             threads.append(retry)
+            state_dir = self.config.queue_dir.parent
+            workers = []
+            if self.config.passages.enabled:
+                builder = PassageBuilder(self.config.passages, self.store, self.stop_event)
+                workers.append(("passages", builder.run))
             if self.config.remote.enabled:
                 sync = RemoteSync(self.config.remote, self.store,
-                                  self.config.queue_dir.parent / "remote_sync.json", self.stop_event)
-                t = threading.Thread(target=sync.run, name="remote-sync", daemon=True)
+                                  state_dir / "remote_sync.json", self.stop_event)
+                workers.append(("remote-sync", sync.run))
+                if self.config.passages.enabled:
+                    psync = RemoteSync(self.config.remote, self.store,
+                                       state_dir / "remote_sync_passages.json", self.stop_event,
+                                       local_collection="passages",
+                                       remote_collection=self.config.passages.remote_collection,
+                                       fields=passage_fields,
+                                       photo_getter=self._passage_photo)
+                    workers.append(("remote-sync-passages", psync.run))
+            for name, target in workers:
+                t = threading.Thread(target=target, name=name, daemon=True)
                 t.start()
                 threads.append(t)
         if not log_only:

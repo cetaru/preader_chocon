@@ -72,6 +72,18 @@ class RemoteConfig:
 
 
 @dataclass
+class PassagesConfig:
+    """Group reads of both cameras into passages (see passages.py)."""
+    enabled: bool = False
+    window: float = 600.0     # max seconds between reads of one passage (guard wait)
+    interval: float = 60.0    # seconds between grouping passes
+    # Direction relative to each camera that means "entering the property".
+    entering: dict = field(default_factory=lambda: {"cam-60": "acerca", "cam-50": "aleja"})
+    remote_collection: str = "passages"  # on [pocketbase_remote], if enabled
+    since: str = ""           # ignore reads created before this ("" = all)
+
+
+@dataclass
 class AlprConfig:
     detector_model: str = "yolo-v9-t-384-license-plate-end2end"
     ocr_model: str = "global-plates-mobile-vit-v2-model"
@@ -114,6 +126,7 @@ class AppConfig:
     cameras: list
     pocketbase: PocketBaseConfig
     remote: "RemoteConfig"
+    passages: "PassagesConfig"
     alpr: AlprConfig
     web: WebConfig
     queue_dir: Path
@@ -175,6 +188,19 @@ def load_config(path: "str | Path | None" = None) -> AppConfig:
     if remote.enabled and not (remote.url and remote.identity and remote.password and remote.site):
         raise ValueError("[pocketbase_remote] needs url, identity, password and site when enabled")
 
+    ps_raw = raw.get("passages", {})
+    passages = PassagesConfig(
+        enabled=bool(ps_raw.get("enabled", False)),
+        window=max(30.0, float(ps_raw.get("window", 600.0))),
+        interval=max(10.0, float(ps_raw.get("interval", 60.0))),
+        entering=dict(ps_raw.get("entering", PassagesConfig().entering)),
+        remote_collection=ps_raw.get("remote_collection", "passages"),
+        since=str(ps_raw.get("since", "")),
+    )
+    for cam, d in passages.entering.items():
+        if d not in ("acerca", "aleja"):
+            raise ValueError(f"[passages] entering.{cam} must be 'acerca' or 'aleja'")
+
     pb_raw = raw.get("pocketbase", {})
     pocketbase = PocketBaseConfig(
         url=pb_raw.get("url", "http://127.0.0.1:8090").rstrip("/"),
@@ -228,6 +254,7 @@ def load_config(path: "str | Path | None" = None) -> AppConfig:
         cameras=cameras,
         pocketbase=pocketbase,
         remote=remote,
+        passages=passages,
         alpr=alpr,
         web=web,
         queue_dir=queue_dir,

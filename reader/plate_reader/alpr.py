@@ -163,6 +163,25 @@ class PlateRecognizer:
         return reads
 
 
+def plate_direction(heights: list) -> str:
+    """Direction of travel relative to the camera from plate heights over time.
+
+    "acerca" if the plate grows (vehicle approaching), "aleja" if it shrinks,
+    "quieto" if it barely changes, "" with too few frames to tell.
+    """
+    heights = [h for h in heights if h > 0]
+    if len(heights) < 3:
+        return ""
+    third = max(1, len(heights) // 3)
+    first = sum(heights[:third]) / third
+    last = sum(heights[-third:]) / third
+    if last >= first * 1.15:
+        return "acerca"
+    if last <= first / 1.15:
+        return "aleja"
+    return "quieto"
+
+
 SAME_VEHICLE_MAX_EDITS = 2  # reads this close to the best one belong to the same plate
 
 
