@@ -16,7 +16,8 @@ import threading
 import time
 from pathlib import Path
 
-from .alpr import SAME_VEHICLE_MAX_EDITS, PlateRecognizer, plate_direction, select_best_reads
+from .alpr import (SAME_VEHICLE_MAX_EDITS, PlateRecognizer, plate_direction, plate_direction_v2,
+                   select_best_reads)
 from .config import load_config
 from .dedup import PlateDeduper, edit_distance
 from .failures import save_failed
@@ -157,6 +158,7 @@ class Service:
         for idx, jpeg in enumerate(frames):
             reads = recognizer.read_plates(jpeg, cam_config.roi)
             frame_reads.append((idx, reads))  # all frames: the size trend gives the direction
+        burst = len(frame_reads)
         best = select_best_reads(frame_reads)
         if best:
             self.follow_vehicle(recognizer, cam_config, frames, frame_reads, best[0][1])
@@ -179,6 +181,7 @@ class Service:
             max((r.height for r in reads
                  if edit_distance(r.plate, best[0][1].plate) <= SAME_VEHICLE_MAX_EDITS), default=0)
             for _, reads in frame_reads])
+        self._log_direction_v2(camera_name, best[0][1].plate, frame_reads, burst, direction)
         for idx, read in best:
             now = time.monotonic()
             dup_of = self.deduper.find_duplicate(camera_name, read.plate, read.confidence, now)
@@ -202,6 +205,22 @@ class Service:
                 },
                 frames[idx],
             )
+
+    @staticmethod
+    def _log_direction_v2(camera_name, plate, frame_reads, burst, old):
+        """Trial: log the size+position direction next to the current one.
+
+        Not stored yet; compared offline against two-camera passages before use.
+        """
+        samples = []
+        for _, reads in frame_reads:
+            same = [r for r in reads if edit_distance(r.plate, plate) <= SAME_VEHICLE_MAX_EDITS]
+            r = max(same, key=lambda r: r.height, default=None)
+            samples.append((r.height, r.bottom) if r else (0, 0))
+        new = plate_direction_v2(samples, burst)
+        log.info("[%s] Direction v2 %s: new=%s old=%s burst=%d samples=%s",
+                 camera_name, plate, new or "?", old or "?", burst,
+                 ";".join(f"{h}@{b}" if h else "-" for h, b in samples))
 
     def _passage_photo(self, passage: dict) -> "bytes | None":
         """A passage keeps no photo of its own: it points at its best read."""

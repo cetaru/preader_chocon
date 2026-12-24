@@ -19,6 +19,7 @@ class PlateRead:
     confidence: float
     valid: bool
     height: int = 0  # plate box height in pixels (bigger = closer to the camera)
+    bottom: int = 0  # plate box bottom edge in full-frame pixels (lower = bigger y)
 
 
 def normalize_plate(text: str) -> str:
@@ -121,9 +122,11 @@ class PlateRecognizer:
             log.error("Could not decode JPEG image")
             return []
 
+        y_offset = 0
         if roi is not None:
             h, w = frame.shape[:2]
             x1, y1, x2, y2 = roi
+            y_offset = int(y1 * h)
             frame = frame[int(y1 * h):int(y2 * h), int(x1 * w):int(x2 * w)]
         results = self.alpr.predict(frame)
         reads = []
@@ -157,6 +160,7 @@ class PlateRecognizer:
                     confidence=confidence,
                     valid=valid,
                     height=int(height),
+                    bottom=int(box.y2 + y_offset),
                 )
             )
         reads.sort(key=lambda r: r.confidence, reverse=True)
@@ -180,6 +184,48 @@ def plate_direction(heights: list) -> str:
     if last <= first / 1.15:
         return "aleja"
     return "quieto"
+
+
+DIR_GROWTH = 1.15   # plate this much bigger/smaller = moving
+DIR_SHIFT = 0.3     # bottom edge moved this many plate heights = moving
+
+
+def plate_direction_v2(samples: list, burst: int) -> str:
+    """Direction from plate size AND vertical position, usable with 2 frames.
+
+    `samples` = one (height, bottom) per analysed frame in time order, with
+    height 0 where the plate was not seen; the first `burst` are the event's
+    burst, the rest follow-up shots. An approaching vehicle grows and moves
+    down the image; a receding one shrinks and moves up. With a single
+    sighting, a plate that only shows up at the end of the burst was too far
+    before (approaching) and one seen only at the start then lost is leaving.
+    Returns "acerca", "aleja", "quieto" or "" when it cannot tell, and ""
+    when size and position disagree.
+    """
+    seen = [(i, h, b) for i, (h, b) in enumerate(samples) if h > 0]
+    if not seen:
+        return ""
+    if len(seen) == 1:
+        i = seen[0][0]
+        if burst >= 3 and i == burst - 1 and len(samples) == burst:
+            return "acerca"
+        if burst >= 3 and i == 0 and all(h == 0 for h, _ in samples[1:]):
+            return "aleja"
+        return ""
+    (_, h0, b0), (_, h1, b1) = seen[0], seen[-1]
+    votes = set()
+    if h1 >= h0 * DIR_GROWTH:
+        votes.add("acerca")
+    elif h1 <= h0 / DIR_GROWTH:
+        votes.add("aleja")
+    shift = (b1 - b0) / max(1, (h0 + h1) / 2)  # in plate heights
+    if shift > DIR_SHIFT:
+        votes.add("acerca")
+    elif shift < -DIR_SHIFT:
+        votes.add("aleja")
+    if len(votes) > 1:
+        return ""
+    return votes.pop() if votes else "quieto"
 
 
 SAME_VEHICLE_MAX_EDITS = 2  # reads this close to the best one belong to the same plate
