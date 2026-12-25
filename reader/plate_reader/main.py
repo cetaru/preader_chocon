@@ -181,7 +181,7 @@ class Service:
             max((r.height for r in reads
                  if edit_distance(r.plate, best[0][1].plate) <= SAME_VEHICLE_MAX_EDITS), default=0)
             for _, reads in frame_reads])
-        self._log_direction_v2(camera_name, best[0][1].plate, frame_reads, burst, direction)
+        direction = self._direction(camera_name, best[0][1].plate, frame_reads, burst, direction)
         for idx, read in best:
             now = time.monotonic()
             dup_of = self.deduper.find_duplicate(camera_name, read.plate, read.confidence, now)
@@ -207,10 +207,11 @@ class Service:
             )
 
     @staticmethod
-    def _log_direction_v2(camera_name, plate, frame_reads, burst, old):
-        """Trial: log the size+position direction next to the current one.
+    def _direction(camera_name, plate, frame_reads, burst, old):
+        """Size+position direction (2+ sightings), falling back to the size-only one.
 
-        Not stored yet; compared offline against two-camera passages before use.
+        Checked 2026-12-25 against two-camera passages: 61 right / 3 wrong vs
+        34 / 0 for size only, which leaves far more reads without a direction.
         """
         samples = []
         for _, reads in frame_reads:
@@ -221,6 +222,7 @@ class Service:
         log.info("[%s] Direction v2 %s: new=%s old=%s burst=%d samples=%s",
                  camera_name, plate, new or "?", old or "?", burst,
                  ";".join(f"{h}@{b}" if h else "-" for h, b in samples))
+        return new or old
 
     def _passage_photo(self, passage: dict) -> "bytes | None":
         """A passage keeps no photo of its own: it points at its best read."""

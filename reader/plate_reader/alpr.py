@@ -196,22 +196,15 @@ def plate_direction_v2(samples: list, burst: int) -> str:
     `samples` = one (height, bottom) per analysed frame in time order, with
     height 0 where the plate was not seen; the first `burst` are the event's
     burst, the rest follow-up shots. An approaching vehicle grows and moves
-    down the image; a receding one shrinks and moves up. With a single
-    sighting, a plate that only shows up at the end of the burst was too far
-    before (approaching) and one seen only at the start then lost is leaving.
+    down the image; a receding one shrinks and moves up. Needs 2 sightings.
     Returns "acerca", "aleja", "quieto" or "" when it cannot tell, and ""
     when size and position disagree.
     """
     seen = [(i, h, b) for i, (h, b) in enumerate(samples) if h > 0]
     if not seen:
         return ""
-    if len(seen) == 1:
-        i = seen[0][0]
-        if burst >= 3 and i == burst - 1 and len(samples) == burst:
-            return "acerca"
-        if burst >= 3 and i == 0 and all(h == 0 for h, _ in samples[1:]):
-            return "aleja"
-        return ""
+    if len(seen) < 2:
+        return ""  # a single sighting proved unreliable (21 of 24 wrong, 2026-12-25)
     (_, h0, b0), (_, h1, b1) = seen[0], seen[-1]
     votes = set()
     if h1 >= h0 * DIR_GROWTH:
